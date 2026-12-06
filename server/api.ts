@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono'
+import { getConnInfo } from 'hono/bun'
 import { cors } from 'hono/cors'
 import QRCode from 'qrcode'
 import { config } from './config'
@@ -10,16 +11,38 @@ import { withIdempotency } from './idempotency'
 import { cancelInvoice, createInvoice, listInvoices, mustGetInvoice } from './invoices'
 import { listPaymentsForInvoice, simulatePayment } from './payments'
 import { clientConfig, serializeInvoice, serializePayment } from './serialize'
-import { emitEvent } from './webhooks'
+import { createEndpoint, emitEvent, WebhookUrlError } from './webhooks'
 import { toMicro } from './money'
 import { getChainById as chainById } from './chains'
 import type { InvoiceRow, TakeResponse } from './types'
 
 const rateBuckets = new Map<string, { count: number; resetAt: number }>()
+let lastEviction = 0
+
+function clientKey(c: Context): string {
+  if (config.trustProxy) {
+    const forwarded = c.req.header('x-forwarded-for')?.split(',')[0]?.trim()
+    if (forwarded) return forwarded
+  }
+  try {
+    return getConnInfo(c).remote.address ?? 'local'
+  } catch {
+    return 'local'
+  }
+}
+
+function evictStaleBuckets(now: number): void {
+  if (now - lastEviction < 60_000) return
+  lastEviction = now
+  for (const [key, bucket] of rateBuckets) {
+    if (bucket.resetAt < now) rateBuckets.delete(key)
+  }
+}
 
 function rateLimit(c: Context): void {
-  const ip = c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ?? 'local'
   const now = Date.now()
+  evictStaleBuckets(now)
+  const ip = clientKey(c)
   const bucket = rateBuckets.get(ip)
   if (!bucket || bucket.resetAt < now) {
     rateBuckets.set(ip, { count: 1, resetAt: now + 60_000 })
@@ -106,12 +129,13 @@ export function buildApi(): Hono {
 
   // ── Invoices (secret key) ─────────────────────────────────────────────────
   app.post('/v1/invoices', async (c) => {
-    await requireKey(c, ['secret'])
+    const auth = await requireKey(c, ['secret'])
     const body = await readJson(c)
     if (body.amount === undefined) throw badRequest('MISSING_AMOUNT', 'amount is required')
 
     const idempotencyKey = c.req.header('idempotency-key')
-    const result = await withIdempotency(idempotencyKey, 'POST', '/v1/invoices', body, async (): Promise<TakeResponse> => {
+    const scopedKey = idempotencyKey ? `${auth.id}:${idempotencyKey}` : undefined
+    const result = await withIdempotency(scopedKey, 'POST', '/v1/invoices', body, async (): Promise<TakeResponse> => {
       const { invoice, token, created } = await createInvoice({
         amount: String(body.amount),
         externalId: optString(body.external_id, 'external_id', 200),
@@ -203,18 +227,14 @@ export function buildApi(): Hono {
     const body = await readJson(c)
     const url = optString(body.url, 'url', 2048)
     if (!url) throw badRequest('MISSING_URL', 'url is required')
-    try {
-      const parsed = new URL(url)
-      if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('protocol')
-    } catch {
-      throw badRequest('INVALID_URL', 'url must be an absolute http(s) URL')
-    }
     const secret = optString(body.secret, 'secret', 256)
-    const { newId, newToken } = await import('./ids')
-    const endpointSecret = secret ?? newToken('whsec_')
-    const id = newId('wh')
-    await sql`insert into webhook_endpoints (id, url, secret, enabled) values (${id}, ${url}, ${endpointSecret}, true)`
-    return c.json({ endpoint: { id, url, secret: endpointSecret, enabled: true } }, 201)
+    try {
+      const endpoint = await createEndpoint(url, secret)
+      return c.json({ endpoint }, 201)
+    } catch (error) {
+      if (error instanceof WebhookUrlError) throw badRequest('INVALID_WEBHOOK_URL', error.message)
+      throw error
+    }
   })
 
   app.get('/v1/webhooks/endpoints', async (c) => {

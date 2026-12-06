@@ -19,12 +19,12 @@ run the read-only preflight, and verify a real USDC payment end to end.
 | Deposit address | well-formed but undeployable (`address_mode=demo`) | real CREATE2 clone (`address_mode=factory`) |
 | Settlement | `sim:...` refs | `factory.sweep → hub.payout → CCTP v2 → mint to Arc treasury` |
 | Signing | never | `OPERATOR_PRIVATE_KEY` signs every tx |
-| `/v1/dev/pay` | enabled | `404` unless `ALLOW_DEMO_PAY=true` |
+| `/v1/dev/pay` | enabled | `404` unless `ALLOW_DEMO_PAY=true` and `ALLOW_DEMO_PAY_IN_LIVE=true` |
 | Required env | none | factory, impl, hub, treasury, operator key, RPCs |
 
-If `FACTORY_ADDRESS` / `FORWARDER_IMPL_ADDRESS` are **not** both set, the gateway
-stays in `addressMode=demo` and refuses live sweeps. The preflight fails in that
-case by design.
+In live mode the gateway **refuses to start** unless `FACTORY_ADDRESS`,
+`FORWARDER_IMPL_ADDRESS`, and a hub address for every configured chain are set. There
+is no silent demo fallback in live.
 
 ---
 
@@ -408,6 +408,8 @@ Expected event order:
 ```
 payment.detected → payment.confirmed → invoice.paid
 sweep.submitted (burn tx) → sweep.completed (all tx hashes)
+# or, if the Arc mint failed after the burn:
+sweep.submitted → sweep.reconciliation_required (sweep stays submitted)
 ```
 
 ### 7.4 Inspect the sweep transaction hashes
@@ -446,7 +448,8 @@ Reject on bad signature **and** stale `t=` (the verifier already enforces a wind
 
 - **Sweeps in `submitted`** are not retried automatically. The worker only picks up
   `pending`. If the process died between the burn and the Arc mint, finish it
-  manually (§8.1).
+  manually (§8.1). Post-burn failures are recorded in `sweeps.error` and emit
+  `sweep.reconciliation_required`; the sweep is **not** downgraded to `failed`.
 - **Watcher scope**: only `open` invoices are scanned. A second payment after an
   invoice is `paid` is not detected as overpay. Cancel/re-issue instead.
 - **History**: chain cursors start at the current head on first run; deposits made
@@ -456,8 +459,9 @@ Reject on bad signature **and** stale `t=` (the verifier already enforces a wind
 - **Gas**: top up the operator's native balance on every configured chain and its
   Arc USDC. A drained operator stalls sweeps (they will retry as new ticks run, but
   a failed sweep is marked `failed` and needs manual recovery).
-- **Rate limit**: `RATE_LIMIT_PER_MIN` is per source IP; put a reverse proxy in
-  front and pass `X-Forwarded-For`.
+- **Rate limit**: `RATE_LIMIT_PER_MIN` is per source IP. Behind a reverse proxy set
+  `TRUST_PROXY=true` so `X-Forwarded-For` is honored; leave it off when directly
+  exposed (otherwise clients can spoof the header).
 
 ### 8.1 Reconcile a stuck `submitted` sweep
 
@@ -502,7 +506,9 @@ payments to `sweep_failed`, and resolve the source-chain funds manually.
 | --- | --- | --- |
 | Startup: `PAYMENTS_MODE=live requires OPERATOR_PRIVATE_KEY` | key missing/malformed | set `0x` + 64 hex chars |
 | Startup: `requires ARC_TREASURY_ADDRESS` | treasury unset | set it |
-| `addressMode=demo` in `/v1/config` | factory or impl unset | set both; redeploy if needed |
+| Startup: `requires FACTORY_ADDRESS and FORWARDER_IMPL_ADDRESS` | live with demo addresses | set both; there is no demo fallback in live |
+| Startup: `requires HUB_ADDRESS ... for: <chains>` | a configured chain has no hub | set `HUB_ADDRESS` (same address on every chain) or per-chain overrides |
+| Webhook endpoint rejected (`INVALID_WEBHOOK_URL`) | target is private/link-local or non-http(s) | use a public URL, or `WEBHOOK_ALLOW_PRIVATE=true` for local dev only |
 | Preflight: `CREATE2 prediction matches gateway` FAIL | factory/impl differ per chain, or impl env wrong | re-check §3.4; `FORWARDER_IMPL` must equal `factory.implementation()` on **every** chain |
 | Preflight: `hub supports USDC` FAIL | `setSupportedToken` not called | §3.5 on that chain |
 | Preflight: `OPERATOR_ROLE` FAIL | operator EOA differs from hub constructor arg | redeploy hub with correct operator, or grant role as admin |
@@ -514,7 +520,7 @@ payments to `sweep_failed`, and resolve the source-chain funds manually.
 | Attestation timeout | Circle delayed, or wrong source domain | retry; verify `cctpDomain` in `server/chains.ts` |
 | `receiveMessage` reverts | already minted / wrong transmitter | check the burn message hash and Arc transmitter |
 | Webhook deliveries failing | endpoint down / 5xx | check `last_error`/`last_http_status`; retries back off |
-| `404 Demo payments are disabled` | expected in live | use real USDC, or set `ALLOW_DEMO_PAY=true` for a rehearsal |
+| `404 Demo payments are disabled` | expected in live | use real USDC, or set `ALLOW_DEMO_PAY=true` **and** `ALLOW_DEMO_PAY_IN_LIVE=true` for a rehearsal |
 
 Useful introspection:
 
@@ -563,7 +569,10 @@ select type, object_id, created_at from events order by created_at desc limit 30
 | `INVOICE_TTL_SECONDS` | no | invoice lifetime |
 | `SECRET_KEY` / `PUBLISHABLE_KEY` | yes in prod | API keys (hashed at rest) |
 | `WEBHOOK_URL` / `WEBHOOK_SECRET` | optional | bootstrap webhook endpoint |
+| `WEBHOOK_ALLOW_PRIVATE` | no | allow private webhook targets (local dev only) |
+| `TRUST_PROXY` | no | honor `X-Forwarded-For` (only behind a trusted proxy) |
 | `ALLOW_DEMO_PAY` | no | keep `false` in live |
+| `ALLOW_DEMO_PAY_IN_LIVE` | no | second explicit opt-in if demo pay in live is ever required |
 
 ## Appendix B — contract constructors
 

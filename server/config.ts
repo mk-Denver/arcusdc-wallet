@@ -91,9 +91,19 @@ if (mode === 'live') {
     throw new Error('PAYMENTS_MODE=live requires OPERATOR_PRIVATE_KEY (0x + 64 hex chars)')
   }
   if (!treasury) throw new Error('PAYMENTS_MODE=live requires ARC_TREASURY_ADDRESS')
+  // Live mode must never silently fall back to demo addresses / simulated settlement.
   if (!factory || !forwarderImpl) {
-    console.warn('[config] live mode without FACTORY_ADDRESS/FORWARDER_IMPL_ADDRESS: deposit addresses are demo-only and will not be swept')
+    throw new Error('PAYMENTS_MODE=live requires FACTORY_ADDRESS and FORWARDER_IMPL_ADDRESS (demo addresses are simulate-only)')
   }
+  const missingHubs = chains.filter((chain) => !hubAddresses.has(chain.chainId)).map((chain) => chain.name)
+  if (missingHubs.length > 0) {
+    throw new Error(`PAYMENTS_MODE=live requires HUB_ADDRESS (or HUB_ADDRESS_<chainId>) for: ${missingHubs.join(', ')}`)
+  }
+}
+
+const allowDemoPay = bool('ALLOW_DEMO_PAY', mode === 'simulate')
+if (mode === 'live' && allowDemoPay && !bool('ALLOW_DEMO_PAY_IN_LIVE', false)) {
+  throw new Error('ALLOW_DEMO_PAY is not allowed in live mode unless ALLOW_DEMO_PAY_IN_LIVE=true')
 }
 
 export const config = {
@@ -110,8 +120,10 @@ export const config = {
   minAmountMicro: num('MIN_AMOUNT_MICRO', 10_000), // 0.01 USDC
   maxAmountMicro: num('MAX_AMOUNT_MICRO', 1_000_000_000_000), // 1,000,000 USDC
   rateLimitPerMin: num('RATE_LIMIT_PER_MIN', 120),
+  /** Trust `X-Forwarded-For` for client IPs only behind a proxy that overwrites it. */
+  trustProxy: bool('TRUST_PROXY', false),
   /** Demo payments allowed only in simulate mode unless explicitly forced. */
-  allowDemoPay: bool('ALLOW_DEMO_PAY', mode === 'simulate'),
+  allowDemoPay,
   factory,
   forwarderImpl,
   treasury,
@@ -121,6 +133,8 @@ export const config = {
   bootstrapPublishableKey: str('PUBLISHABLE_KEY'),
   webhookUrl: str('WEBHOOK_URL'),
   webhookSecret: str('WEBHOOK_SECRET'),
+  /** Allow webhook targets on private/link-local addresses (local development only). */
+  webhookAllowPrivate: bool('WEBHOOK_ALLOW_PRIVATE', false),
   /** Create2 derivation is only trustworthy when the factory + impl are configured. */
   addressMode: factory && forwarderImpl ? ('factory' as const) : ('demo' as const),
 } as const

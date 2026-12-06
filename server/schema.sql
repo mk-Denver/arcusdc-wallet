@@ -95,8 +95,11 @@ create table if not exists idempotency_keys (
   request_hash text not null,
   status_code integer not null,
   response jsonb not null,
+  state text not null default 'completed',
   created_at timestamptz not null default now()
 );
+-- Upgrade older installs created before the `state` column existed.
+alter table idempotency_keys add column if not exists state text not null default 'completed';
 
 create table if not exists checkout_sessions (
   id text primary key,

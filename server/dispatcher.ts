@@ -61,6 +61,11 @@ async function completeSweep(sweep: SweepRow, txHashes: string[], simulated: boo
 
 async function failSweep(sweep: SweepRow, error: unknown, txHashes: string[]): Promise<void> {
   const message = error instanceof Error ? error.message : String(error)
+  const current = await sql`select status from sweeps where id = ${sweep.id} limit 1`
+  if (current[0]?.status === 'submitted') {
+    await markSweepForReconciliation(sweep, txHashes[txHashes.length - 1] ?? '', error, txHashes)
+    return
+  }
   await setSweepStatus(sweep.id, 'failed', txHashes, message)
   await markPaymentsSwept(sweep.invoice_id, sweep.source_chain_id, 'sweep_failed')
   await emitEvent('sweep.failed', sweep.id, {
@@ -68,6 +73,27 @@ async function failSweep(sweep: SweepRow, error: unknown, txHashes: string[]): P
     source_chain_id: sweep.source_chain_id,
     amount: sweep.amount_micro.toString(),
     error: message,
+    tx_hashes: txHashes,
+  })
+}
+
+/**
+ * Funds already left the source chain (burn submitted). The sweep must stay
+ * `submitted` for reconciliation; never downgrade it to failed or touch payments.
+ */
+async function markSweepForReconciliation(sweep: SweepRow, burnHash: string, error: unknown, txHashes: string[]): Promise<void> {
+  const message = error instanceof Error ? error.message : String(error)
+  await sql`
+    update sweeps
+    set error = ${message}, tx_hashes = ${JSON.stringify(txHashes)}::jsonb, updated_at = now()
+    where id = ${sweep.id}
+  `
+  await emitEvent('sweep.reconciliation_required', sweep.id, {
+    invoice_id: sweep.invoice_id,
+    source_chain_id: sweep.source_chain_id,
+    amount: sweep.amount_micro.toString(),
+    error: message,
+    burn_tx: burnHash,
     tx_hashes: txHashes,
   })
 }
@@ -129,7 +155,6 @@ async function runLiveSweep(sweep: SweepRow, txHashes: string[]): Promise<void> 
     functionName: 'depositForBurn',
     args: [amount, config.hub.cctpDomain, addressToBytes32(treasury as Address), chain.usdc, EMPTY_CALLER, 0n, FINALITY_FINALIZED],
   })
-  await pub.waitForTransactionReceipt({ hash: burnHash })
   txHashes.push(burnHash)
 
   await setSweepStatus(sweep.id, 'submitted', txHashes)
@@ -139,19 +164,26 @@ async function runLiveSweep(sweep: SweepRow, txHashes: string[]): Promise<void> 
     amount: amount.toString(),
     burn_tx: burnHash,
   })
+  await pub.waitForTransactionReceipt({ hash: burnHash })
 
-  const attestation = await waitForAttestation(config.network, chain.cctpDomain, burnHash)
-  const arcWallet = getWalletClient(config.hub)
-  const mintHash = await arcWallet.writeContract({
-    address: transmitter,
-    abi: messageTransmitterV2Abi,
-    functionName: 'receiveMessage',
-    args: [attestation.message, attestation.attestation],
-  })
-  await getPublicClient(config.hub).waitForTransactionReceipt({ hash: mintHash })
-  txHashes.push(mintHash)
+  try {
+    const attestation = await waitForAttestation(config.network, chain.cctpDomain, burnHash)
+    const arcWallet = getWalletClient(config.hub)
+    const mintHash = await arcWallet.writeContract({
+      address: transmitter,
+      abi: messageTransmitterV2Abi,
+      functionName: 'receiveMessage',
+      args: [attestation.message, attestation.attestation],
+    })
+    await getPublicClient(config.hub).waitForTransactionReceipt({ hash: mintHash })
+    txHashes.push(mintHash)
 
-  await completeSweep(sweep, txHashes, false)
+    await completeSweep(sweep, txHashes, false)
+  } catch (error) {
+    // The burn is already on-chain. Stay `submitted` and surface a
+    // reconciliation event rather than marking the sweep failed.
+    await markSweepForReconciliation(sweep, burnHash, error, txHashes)
+  }
 }
 
 async function runSweep(sweep: SweepRow): Promise<void> {
@@ -179,7 +211,24 @@ async function runSweep(sweep: SweepRow): Promise<void> {
 
 /** Process queued (pending) sweeps. Submitted sweeps await manual reconciliation. */
 export async function processPendingSweeps(limit = 5): Promise<void> {
-  const rows = await sql`select * from sweeps where status = 'pending' order by created_at limit ${limit}`
+  // Recover sweeps whose worker died mid-run.
+  await sql`update sweeps set status = 'pending' where status = 'processing' and updated_at < now() - interval '15 minutes'`
+
+  // Atomically claim a batch so multiple instances never sweep the same row.
+  const rows = await sql`
+    with claimed as (
+      select id from sweeps
+      where status = 'pending'
+      order by created_at
+      limit ${limit}
+      for update skip locked
+    )
+    update sweeps s
+    set status = 'processing', updated_at = now()
+    from claimed c
+    where s.id = c.id
+    returning s.*
+  `
   for (const row of rows as SweepRow[]) {
     await runSweep(row)
   }

@@ -1,6 +1,6 @@
 export type InvoiceStatus = 'open' | 'paid' | 'overpaid' | 'underpaid' | 'expired' | 'cancelled'
 export type PaymentStatus = 'detected' | 'confirmed' | 'sweeping' | 'swept' | 'sweep_failed'
-export type SweepStatus = 'pending' | 'submitted' | 'completed' | 'failed'
+export type SweepStatus = 'pending' | 'processing' | 'submitted' | 'completed' | 'failed'
 export type ApiKeyKind = 'secret' | 'publishable'
 
 export interface InvoiceRow {

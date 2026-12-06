@@ -10,6 +10,7 @@ process.env.PAYMENTS_MODE = 'simulate'
 process.env.PAYMENTS_NETWORK = 'testnet'
 process.env.SECRET_KEY = 'sk_test_webhook_e2e'
 process.env.PUBLISHABLE_KEY = 'pk_test_webhook_e2e'
+process.env.WEBHOOK_ALLOW_PRIVATE = 'true'
 
 const { verifyWebhookSignature } = await import('../sdk/arcpay.js')
 const { migrate, closeDb } = await import('../server/db')

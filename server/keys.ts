@@ -95,11 +95,11 @@ function extractToken(c: Context): string | null {
 }
 
 /** Authenticate the request against one of the allowed key kinds. */
-export async function requireKey(c: Context, allowed: ApiKeyKind[]): Promise<{ kind: ApiKeyKind }> {
+export async function requireKey(c: Context, allowed: ApiKeyKind[]): Promise<{ kind: ApiKeyKind; id: string }> {
   const token = extractToken(c)
   if (!token) throw unauthorized('Provide an API key via Authorization: Bearer <key> or x-api-key')
   const rows = await sql`
-    select kind from api_keys
+    select id, kind from api_keys
     where key_hash = ${hashToken(token)} and revoked_at is null
     limit 1
   `
@@ -107,5 +107,5 @@ export async function requireKey(c: Context, allowed: ApiKeyKind[]): Promise<{ k
   if (!row) throw unauthorized('Invalid API key')
   const kind = row.kind as ApiKeyKind
   if (!allowed.includes(kind)) throw unauthorized(`This endpoint requires a ${allowed.join(' or ')} key`)
-  return { kind }
+  return { kind, id: row.id as string }
 }

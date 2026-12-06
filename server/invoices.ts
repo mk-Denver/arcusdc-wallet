@@ -1,11 +1,12 @@
 import { config } from './config'
 import { sql } from './db'
-import { badRequest, notFound } from './errors'
+import { badRequest, conflict, notFound } from './errors'
 import { invoiceSalt, predictDepositAddress } from './addresses'
 import { newId, newToken } from './ids'
-import { parseUsdc, toMicro } from './money'
+import { AmountError, parseUsdc, toMicro } from './money'
 import { hashToken } from './keys'
 import { emitEvent } from './webhooks'
+import { asJson, stableStringify } from './json'
 import type { InvoiceRow, InvoiceStatus } from './types'
 
 const MAX_METADATA_BYTES = 8 * 1024
@@ -69,7 +70,13 @@ export interface CreateInvoiceResult {
 }
 
 export async function createInvoice(input: CreateInvoiceInput): Promise<CreateInvoiceResult> {
-  const amountMicro = parseUsdc(input.amount)
+  let amountMicro: bigint
+  try {
+    amountMicro = parseUsdc(input.amount)
+  } catch (error) {
+    if (error instanceof AmountError) throw badRequest('INVALID_AMOUNT', error.message)
+    throw error
+  }
   if (amountMicro < BigInt(config.minAmountMicro)) {
     throw badRequest('AMOUNT_TOO_SMALL', `Minimum amount is ${config.minAmountMicro / 1_000_000} USDC`)
   }
@@ -84,11 +91,25 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<CreateIn
     throw badRequest('METADATA_TOO_LARGE', 'metadata must serialize to 8KB or less')
   }
 
+  const successUrl = validUrl(input.successUrl, 'success_url')
+  const cancelUrl = validUrl(input.cancelUrl, 'cancel_url')
+  const mobileDeepLink = validDeepLink(input.mobileDeepLink)
+
   if (input.externalId) {
     if (input.externalId.length > 200) throw badRequest('EXTERNAL_ID_TOO_LONG', 'external_id must be 200 characters or fewer')
     const existing = await sql`select * from invoices where external_id = ${input.externalId} limit 1`
     if (existing[0]) {
       const row = existing[0] as InvoiceRow
+      const differs =
+        toMicro(row.amount_micro) !== amountMicro ||
+        (row.description ?? null) !== (input.description ?? null) ||
+        stableStringify(asJson(row.metadata, {})) !== stableStringify(metadata) ||
+        (row.success_url ?? null) !== successUrl ||
+        (row.cancel_url ?? null) !== cancelUrl ||
+        (row.mobile_deep_link ?? null) !== mobileDeepLink
+      if (differs) {
+        throw conflict('EXTERNAL_ID_CONFLICT', 'An invoice with this external_id already exists with different parameters')
+      }
       const token = await createSession(row.id, new Date(row.expires_at))
       return { invoice: row, token, created: false }
     }
@@ -107,8 +128,8 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<CreateIn
     ) values (
       ${id}, ${input.externalId ?? null}, ${amountMicro.toString()}, 'USDC', 'open',
       ${input.description ?? null}, ${JSON.stringify(metadata)}::jsonb,
-      ${validUrl(input.successUrl, 'success_url')}, ${validUrl(input.cancelUrl, 'cancel_url')},
-      ${validDeepLink(input.mobileDeepLink)}, ${address}, ${salt}, ${mode}, ${expiresAt}
+      ${successUrl}, ${cancelUrl},
+      ${mobileDeepLink}, ${address}, ${salt}, ${mode}, ${expiresAt}
     )
     returning *
   `
@@ -137,8 +158,16 @@ export async function cancelInvoice(id: string): Promise<InvoiceRow> {
   if (invoice.status !== 'open') {
     throw badRequest('INVOICE_NOT_CANCELLABLE', `Invoice is ${invoice.status} and cannot be cancelled`)
   }
-  const rows = await sql`update invoices set status = 'cancelled', updated_at = now() where id = ${id} returning *`
-  const updated = rows[0] as InvoiceRow
+  const rows = await sql`
+    update invoices
+    set status = 'cancelled', updated_at = now()
+    where id = ${id} and status = 'open'
+    returning *
+  `
+  const updated = rows[0] as InvoiceRow | undefined
+  if (!updated) {
+    throw conflict('INVOICE_STATE_CHANGED', 'Invoice is no longer open; cancel raced with another update')
+  }
   await emitEvent('invoice.cancelled', id, { invoice_id: id })
   return updated
 }
@@ -171,10 +200,10 @@ export async function recomputeInvoice(invoiceId: string): Promise<InvoiceRow> {
   const rows = await sql`
     update invoices
     set amount_paid_micro = ${paid.toString()}, status = ${status}, paid_at = ${paidAt}, updated_at = now()
-    where id = ${invoiceId}
+    where id = ${invoiceId} and status <> 'cancelled'
     returning *
   `
-  const updated = rows[0] as InvoiceRow
+  const updated = (rows[0] as InvoiceRow | undefined) ?? (await mustGetInvoice(invoiceId))
 
   if (status !== invoice.status) {
     const map: Partial<Record<InvoiceStatus, string>> = {

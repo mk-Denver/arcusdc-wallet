@@ -103,7 +103,7 @@ curl -s http://localhost:8787/v1/webhooks/endpoints \
 
 Events: `invoice.created`, `payment.detected`, `payment.confirmed`, `invoice.paid`,
 `invoice.overpaid`, `invoice.underpaid`, `invoice.expired`, `invoice.cancelled`,
-`sweep.submitted`, `sweep.completed`, `sweep.failed`.
+`sweep.submitted`, `sweep.completed`, `sweep.failed`, `sweep.reconciliation_required`.
 
 Payloads are signed: header `x-arcpay-signature: t=<unix>,v1=<hex hmac_sha256>` over `${t}.${rawBody}`.
 Verify with the SDK:
