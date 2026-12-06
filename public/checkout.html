@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Secure USDC checkout</title>
+<style>
+  :root { color-scheme: dark; --bg:#0b0f1a; --card:#121826; --muted:#8b94a7; --line:#1f2837; --accent:#5b8cff; --ok:#2ecc71; --warn:#f5a623; --bad:#ff5c6c; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:24px;
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; background:radial-gradient(1200px 600px at 50% -10%, #14203a, var(--bg)); color:#e8ecf5; }
+  .card { width:100%; max-width:440px; background:var(--card); border:1px solid var(--line); border-radius:18px; padding:28px; box-shadow:0 24px 60px rgba(0,0,0,.5); }
+  .brand { display:flex; align-items:center; gap:8px; font-weight:600; letter-spacing:.02em; color:var(--muted); font-size:13px; text-transform:uppercase; }
+  .dot { width:8px; height:8px; border-radius:50%; background:var(--accent); box-shadow:0 0 12px var(--accent); }
+  .amount { font-size:40px; font-weight:700; margin:16px 0 4px; }
+  .amount small { font-size:16px; color:var(--muted); font-weight:500; }
+  .status { display:inline-flex; align-items:center; gap:6px; font-size:12px; padding:4px 10px; border-radius:999px; border:1px solid var(--line); color:var(--muted); }
+  .status.paid { color:var(--ok); border-color:rgba(46,204,113,.4); }
+  .status.expired { color:var(--bad); border-color:rgba(255,92,108,.4); }
+  .status.underpaid { color:var(--warn); border-color:rgba(245,166,35,.4); }
+  .qr { display:block; margin:22px auto 12px; width:220px; height:220px; border-radius:14px; background:#fff; padding:10px; }
+  .label { font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.06em; margin-top:18px; }
+  .addr { display:flex; gap:8px; align-items:center; margin-top:8px; }
+  .addr code { flex:1; font-size:12px; background:#0c1220; border:1px solid var(--line); border-radius:10px; padding:10px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  button { cursor:pointer; border:1px solid var(--line); background:#0c1220; color:#e8ecf5; border-radius:10px; padding:10px 12px; font-size:13px; }
+  button:hover { border-color:var(--accent); }
+  .primary { width:100%; background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; margin-top:18px; padding:13px; }
+  .chains { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
+  .chip { font-size:11px; color:var(--muted); border:1px solid var(--line); border-radius:999px; padding:4px 9px; }
+  .hint { font-size:12px; color:var(--muted); margin-top:16px; line-height:1.5; }
+  .success { text-align:center; padding:12px 0; }
+  .success .big { font-size:44px; }
+  .hide { display:none !important; }
+  .spinner { width:16px; height:16px; border:2px solid var(--line); border-top-color:var(--accent); border-radius:50%; display:inline-block; animation:spin .8s linear infinite; vertical-align:-3px; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+</style>
+</head>
+<body>
+  <main class="card">
+    <div class="brand"><span class="dot"></span> ArcPay · USDC</div>
+
+    <div id="loading" class="hint"><span class="spinner"></span> Loading invoice…</div>
+    <div id="error" class="hide"></div>
+
+    <section id="pay" class="hide">
+      <div class="amount"><span id="amount">–</span> <small>USDC</small></div>
+      <div id="status" class="status">open</div>
+      <img id="qr" class="qr" alt="Deposit address QR code" />
+      <div class="label">Send USDC on any supported chain to</div>
+      <div class="addr"><code id="address">–</code><button id="copy" type="button">Copy</button></div>
+      <div class="label">Accepted chains</div>
+      <div id="chains" class="chains"></div>
+      <div class="hint" id="hint">The address is the same on every chain. Send the exact amount; your app is notified automatically once the payment confirms.</div>
+      <button id="simulate" class="primary hide" type="button">Simulate payment (test mode)</button>
+    </section>
+
+    <section id="done" class="success hide">
+      <div class="big">✓</div>
+      <h2 id="doneTitle">Payment received</h2>
+      <p class="hint" id="doneHint">You can close this page.</p>
+      <button id="returnApp" class="primary hide" type="button">Return to app</button>
+    </section>
+  </main>
+
+<script>
+(function () {
+  var token = new URLSearchParams(location.hash.slice(1)).get('token');
+  var state = { invoice: null, checkout: null };
+  var pollTimer = null;
+
+  function el(id) { return document.getElementById(id); }
+
+  function short(addr) { return addr.slice(0, 10) + '…' + addr.slice(-8); }
+
+  function statusClass(s) {
+    if (s === 'paid' || s === 'overpaid') return 'status paid';
+    if (s === 'expired' || s === 'cancelled') return 'status expired';
+    if (s === 'underpaid') return 'status underpaid';
+    return 'status';
+  }
+
+  function render(data) {
+    state.invoice = data.invoice;
+    state.checkout = data.checkout;
+    el('loading').classList.add('hide');
+    el('pay').classList.remove('hide');
+
+    el('amount').textContent = data.invoice.amount;
+    el('qr').src = data.checkout.qr_png_data_url;
+    el('address').textContent = state.invoice.deposit_address;
+    el('address').title = state.invoice.deposit_address;
+
+    var st = el('status');
+    st.className = statusClass(state.invoice.status);
+    st.textContent = state.invoice.status;
+
+    var chains = data.checkout.chains || [];
+    el('chains').innerHTML = '';
+    chains.forEach(function (c) {
+      var chip = document.createElement('span');
+      chip.className = 'chip';
+      chip.textContent = c.name;
+      el('chains').appendChild(chip);
+    });
+
+    if (data.checkout.simulate && state.invoice.status === 'open') {
+      el('simulate').classList.remove('hide');
+    } else {
+      el('simulate').classList.add('hide');
+    }
+
+    if (['paid', 'overpaid'].indexOf(state.invoice.status) !== -1) {
+      finish('Payment received', 'Thank you — your payment is confirmed.');
+    } else if (state.invoice.status === 'underpaid') {
+      finish('Payment incomplete', 'A partial payment was received. Contact the merchant.');
+    } else if (state.invoice.status === 'expired') {
+      finish('Invoice expired', 'This invoice is no longer payable.');
+    } else if (state.invoice.status === 'cancelled') {
+      finish('Invoice cancelled', 'This invoice was cancelled.');
+    }
+  }
+
+  function finish(title, hint) {
+    el('pay').classList.add('hide');
+    el('done').classList.remove('hide');
+    el('doneTitle').textContent = title;
+    el('doneHint').textContent = hint;
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+
+    var deep = state.checkout && state.checkout.mobile_deep_link;
+    var success = state.invoice && state.invoice.success_url;
+    if (deep) {
+      el('returnApp').classList.remove('hide');
+      el('returnApp').onclick = function () { location.href = deep; };
+      setTimeout(function () { location.href = deep; }, 1500);
+    } else if (success) {
+      setTimeout(function () { location.href = success; }, 1500);
+    }
+  }
+
+  async function load() {
+    if (!token) {
+      el('loading').classList.add('hide');
+      var box = el('error');
+      box.classList.remove('hide');
+      box.textContent = 'Missing checkout token. Reopen the payment link from your app.';
+      return;
+    }
+    try {
+      var res = await fetch('/v1/sessions/current', { headers: { 'x-session-token': token } });
+      if (!res.ok) {
+        var body = await res.json().catch(function () { return {}; });
+        throw new Error((body.error && body.error.message) || ('Request failed (' + res.status + ')'));
+      }
+      render(await res.json());
+    } catch (err) {
+      el('loading').classList.add('hide');
+      var box2 = el('error');
+      box2.classList.remove('hide');
+      box2.textContent = err.message;
+    }
+  }
+
+  el('copy').addEventListener('click', async function () {
+    if (!state.invoice) return;
+    try { await navigator.clipboard.writeText(state.invoice.deposit_address); el('copy').textContent = 'Copied'; }
+    catch (e) { el('copy').textContent = 'Copy failed'; }
+    setTimeout(function () { el('copy').textContent = 'Copy'; }, 1500);
+  });
+
+  el('simulate').addEventListener('click', async function () {
+    if (!state.invoice) return;
+    el('simulate').disabled = true;
+    el('simulate').textContent = 'Simulating…';
+    try {
+      await fetch('/v1/dev/pay', { method: 'POST', headers: { 'x-session-token': token, 'content-type': 'application/json' }, body: '{}' });
+    } catch (e) {}
+    el('simulate').disabled = false;
+    el('simulate').textContent = 'Simulate payment (test mode)';
+  });
+
+  load();
+  pollTimer = setInterval(load, 3000);
+})();
+</script>
+</body>
+</html>
