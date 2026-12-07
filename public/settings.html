@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ArcPay wallet settings</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b0f1a;
+    --card: #121826;
+    --muted: #8b94a7;
+    --line: #1f2837;
+    --accent: #5b8cff;
+    --ok: #2ecc71;
+    --warn: #f5a623;
+    --bad: #ff5c6c;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    padding: 32px 20px 64px;
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: radial-gradient(1200px 600px at 50% -10%, #14203a, var(--bg));
+    color: #e8ecf5;
+  }
+  .shell { width: 100%; max-width: 980px; margin: 0 auto; }
+  .topbar { display: flex; align-items: center; gap: 14px; margin-bottom: 22px; }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; letter-spacing: .02em; color: var(--muted); font-size: 13px; text-transform: uppercase; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 12px var(--accent); }
+  .badges { display: flex; gap: 6px; margin-left: auto; }
+  .badge { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; text-transform: uppercase; letter-spacing: .06em; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 26px; box-shadow: 0 24px 60px rgba(0,0,0,.5); }
+  .card.narrow { max-width: 440px; margin: 8vh auto 0; }
+  h1 { font-size: 20px; margin: 0 0 6px; }
+  p { line-height: 1.55; }
+  .muted { color: var(--muted); font-size: 13px; margin: 0 0 18px; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .field { display: flex; flex-direction: column; gap: 7px; margin-bottom: 14px; }
+  .field span { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+  input, select {
+    width: 100%;
+    background: #0c1220;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    color: #e8ecf5;
+    padding: 11px 12px;
+    font-size: 14px;
+    outline: none;
+  }
+  input:focus, select:focus { border-color: var(--accent); }
+  button {
+    cursor: pointer;
+    border: 1px solid var(--line);
+    background: #0c1220;
+    color: #e8ecf5;
+    border-radius: 10px;
+    padding: 10px 14px;
+    font-size: 13px;
+    font-weight: 500;
+  }
+  button:hover { border-color: var(--accent); }
+  button:disabled { opacity: .55; cursor: not-allowed; }
+  .primary { width: 100%; background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; padding: 12px; }
+  .primary.compact { width: auto; padding: 11px 18px; white-space: nowrap; }
+  .ghost { background: transparent; }
+  .ghost.small { padding: 5px 10px; font-size: 12px; }
+  .section-head { display: flex; align-items: flex-start; gap: 12px; }
+  .create { display: flex; align-items: flex-end; gap: 12px; margin: 18px 0 22px; flex-wrap: wrap; }
+  .create .field { margin-bottom: 0; }
+  .create .grow { flex: 1 1 220px; }
+  .alert { border: 1px solid rgba(255,92,108,.5); background: rgba(255,92,108,.08); color: #ffd3d8; border-radius: 12px; padding: 12px 14px; margin-bottom: 16px; font-size: 13px; }
+  .reveal { border: 1px solid rgba(245,166,35,.4); background: rgba(245,166,35,.07); border-radius: 14px; padding: 16px; margin-bottom: 22px; }
+  .reveal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .warn { color: var(--warn); font-size: 12px; margin: 6px 0 12px; }
+  .keyrow { display: flex; gap: 8px; align-items: center; }
+  .keyrow code { flex: 1; background: #0c1220; border: 1px solid var(--line); border-radius: 10px; padding: 11px 12px; font-size: 12px; overflow-x: auto; white-space: nowrap; }
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  td { padding: 12px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  tr:last-child td { border-bottom: none; }
+  td code { color: #c7d2ea; font-size: 12px; }
+  .pill { display: inline-block; font-size: 11px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+  .pill.secret { color: #9db8ff; border-color: rgba(91,140,255,.45); }
+  .pill.publishable { color: #78e0b0; border-color: rgba(46,204,113,.4); }
+  .status-active { color: var(--ok); }
+  .status-revoked { color: var(--bad); }
+  .empty { color: var(--muted); font-size: 13px; border: 1px dashed var(--line); border-radius: 12px; padding: 24px; text-align: center; }
+  .foot { color: var(--muted); font-size: 12px; margin-top: 14px; text-align: center; }
+  [hidden] { display: none !important; }
+  @media (max-width: 620px) {
+    .card { padding: 20px; }
+    .create { flex-direction: column; align-items: stretch; }
+    .primary.compact { width: 100%; }
+    .badges { display: none; }
+  }
+</style>
+</head>
+<body>
+<main class="shell">
+  <header class="topbar">
+    <div class="brand"><span class="dot"></span> ArcPay wallet</div>
+    <div class="badges">
+      <span id="networkBadge" class="badge">network</span>
+      <span id="modeBadge" class="badge">mode</span>
+    </div>
+    <button id="logout" class="ghost" type="button" hidden>Log out</button>
+  </header>
+
+  <div id="alert" class="alert" hidden></div>
+
+  <section id="loginCard" class="card narrow" hidden>
+    <h1>Wallet settings</h1>
+    <p class="muted">Enter the admin password to generate and revoke API keys.</p>
+    <form id="loginForm">
+      <label class="field">
+        <span>Admin password</span>
+        <input id="password" type="password" autocomplete="current-password" required />
+      </label>
+      <button id="loginButton" class="primary" type="submit">Unlock</button>
+    </form>
+  </section>
+
+  <section id="disabledCard" class="card narrow" hidden>
+    <h1>Wallet settings disabled</h1>
+    <p class="muted">Set <code>ADMIN_PASSWORD</code> (8 or more characters) in the environment, restart the gateway, then reload this page.</p>
+  </section>
+
+  <section id="panel" hidden>
+    <div class="card">
+      <div class="section-head">
+        <div>
+          <h1>API keys</h1>
+          <p class="muted">Secret keys are for server-to-server calls. Publishable keys are safe in browsers. Each key is shown only once, at creation.</p>
+        </div>
+      </div>
+
+      <form id="createForm" class="create">
+        <label class="field">
+          <span>Type</span>
+          <select id="kind">
+            <option value="secret">Secret</option>
+            <option value="publishable">Publishable</option>
+          </select>
+        </label>
+        <label class="field grow">
+          <span>Label (optional)</span>
+          <input id="label" maxlength="100" placeholder="e.g. production backend" />
+        </label>
+        <button id="createButton" class="primary compact" type="submit">Generate key</button>
+      </form>
+
+      <div id="reveal" class="reveal" hidden>
+        <div class="reveal-head">
+          <strong>New key created</strong>
+          <button id="dismiss" class="ghost small" type="button">Dismiss</button>
+        </div>
+        <p class="warn">Copy this now. It will not be shown again.</p>
+        <div class="keyrow">
+          <code id="newKey"></code>
+          <button id="copyKey" class="ghost" type="button">Copy</button>
+        </div>
+      </div>
+
+      <div id="empty" class="empty" hidden>No API keys yet. Generate one above.</div>
+      <div class="table-wrap">
+        <table id="keyTable" hidden>
+          <thead>
+            <tr><th>Type</th><th>Label</th><th>Key</th><th>Created</th><th>Status</th><th></th></tr>
+          </thead>
+          <tbody id="keyRows"></tbody>
+        </table>
+      </div>
+    </div>
+    <p class="foot">Logging out clears the admin session cookie. API keys stay active until revoked.</p>
+  </section>
+</main>
+
+<script>
+(function () {
+  var state = { enabled: false, authenticated: false };
+
+  function el(id) { return document.getElementById(id); }
+
+  function show(node) { node.hidden = false; }
+  function hide(node) { node.hidden = true; }
+
+  function showError(message) {
+    var alert = el('alert');
+    alert.textContent = message;
+    show(alert);
+  }
+
+  function hideError() { hide(el('alert')); }
+
+  async function api(path, options) {
+    options = options || {};
+    options.headers = Object.assign({}, options.headers || {});
+    if (options.body && typeof options.body !== 'string') {
+      options.headers['content-type'] = 'application/json';
+      options.body = JSON.stringify(options.body);
+    }
+    options.credentials = 'same-origin';
+    var res = await fetch(path, options);
+    var data = null;
+    try { data = await res.json(); } catch (error) { /* non-JSON */ }
+    if (!res.ok) {
+      var message = data && data.error && data.error.message ? data.error.message : 'Request failed (' + res.status + ')';
+      var failure = new Error(message);
+      failure.status = res.status;
+      throw failure;
+    }
+    return data;
+  }
+
+  async function loadOverview() {
+    try {
+      var cfg = await api('/v1/config');
+      el('networkBadge').textContent = cfg.network;
+      el('modeBadge').textContent = cfg.mode;
+    } catch (error) {
+      /* non-fatal */
+    }
+  }
+
+  function renderRow(key) {
+    var tr = document.createElement('tr');
+
+    var tdKind = document.createElement('td');
+    var pill = document.createElement('span');
+    pill.className = 'pill ' + key.kind;
+    pill.textContent = key.kind;
+    tdKind.appendChild(pill);
+
+    var tdLabel = document.createElement('td');
+    tdLabel.textContent = key.label || '—';
+
+    var tdPrefix = document.createElement('td');
+    var prefix = document.createElement('code');
+    prefix.textContent = key.key_prefix ? key.key_prefix + '...' : '—';
+    tdPrefix.appendChild(prefix);
+
+    var tdCreated = document.createElement('td');
+    tdCreated.textContent = key.created_at ? new Date(key.created_at).toLocaleString() : '—';
+
+    var tdStatus = document.createElement('td');
+    var revoked = Boolean(key.revoked_at);
+    tdStatus.className = revoked ? 'status-revoked' : 'status-active';
+    tdStatus.textContent = revoked ? 'revoked' : 'active';
+
+    var tdActions = document.createElement('td');
+    if (!revoked) {
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'ghost small';
+      button.textContent = 'Revoke';
+      button.addEventListener('click', function () { revokeKey(key.id, button); });
+      tdActions.appendChild(button);
+    }
+
+    tr.appendChild(tdKind);
+    tr.appendChild(tdLabel);
+    tr.appendChild(tdPrefix);
+    tr.appendChild(tdCreated);
+    tr.appendChild(tdStatus);
+    tr.appendChild(tdActions);
+    return tr;
+  }
+
+  async function loadKeys() {
+    var payload = await api('/v1/admin/keys');
+    var rows = payload.data || [];
+    var tbody = el('keyRows');
+    tbody.textContent = '';
+    if (rows.length === 0) {
+      show(el('empty'));
+      hide(el('keyTable'));
+    } else {
+      hide(el('empty'));
+      show(el('keyTable'));
+    }
+    rows.forEach(function (key) { tbody.appendChild(renderRow(key)); });
+  }
+
+  async function revokeKey(id, button) {
+    if (!confirm('Revoke this API key? Applications using it will stop working.')) return;
+    hideError();
+    button.disabled = true;
+    try {
+      await api('/v1/admin/keys/' + encodeURIComponent(id) + '/revoke', { method: 'POST' });
+      await loadKeys();
+    } catch (error) {
+      button.disabled = false;
+      showError(error.message);
+    }
+  }
+
+  async function showPanel() {
+    state.authenticated = true;
+    hide(el('loginCard'));
+    hide(el('disabledCard'));
+    show(el('panel'));
+    show(el('logout'));
+    await loadOverview();
+    try {
+      await loadKeys();
+    } catch (error) {
+      if (error.status === 401) return requireLogin();
+      showError(error.message);
+    }
+  }
+
+  function requireLogin() {
+    state.authenticated = false;
+    hide(el('panel'));
+    hide(el('logout'));
+    hide(el('disabledCard'));
+    show(el('loginCard'));
+  }
+
+  el('loginForm').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    hideError();
+    var button = el('loginButton');
+    button.disabled = true;
+    try {
+      await api('/v1/admin/login', { method: 'POST', body: { password: el('password').value } });
+      el('password').value = '';
+      await showPanel();
+    } catch (error) {
+      showError(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  el('createForm').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    hideError();
+    var button = el('createButton');
+    button.disabled = true;
+    try {
+      var label = el('label').value.trim();
+      var body = { kind: el('kind').value };
+      if (label) body.label = label;
+      var created = await api('/v1/admin/keys', { method: 'POST', body: body });
+      el('newKey').textContent = created.key;
+      el('copyKey').textContent = 'Copy';
+      show(el('reveal'));
+      el('label').value = '';
+      await loadKeys();
+    } catch (error) {
+      if (error.status === 401) return requireLogin();
+      showError(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  el('copyKey').addEventListener('click', async function () {
+    try {
+      await navigator.clipboard.writeText(el('newKey').textContent);
+      el('copyKey').textContent = 'Copied';
+      setTimeout(function () { el('copyKey').textContent = 'Copy'; }, 1600);
+    } catch (error) {
+      var range = document.createRange();
+      range.selectNodeContents(el('newKey'));
+      var selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+  });
+
+  el('dismiss').addEventListener('click', function () {
+    el('newKey').textContent = '';
+    hide(el('reveal'));
+  });
+
+  el('logout').addEventListener('click', async function () {
+    try { await api('/v1/admin/logout', { method: 'POST' }); } catch (error) { /* ignore */ }
+    location.reload();
+  });
+
+  (async function init() {
+    try {
+      var session = await api('/v1/admin/session');
+      state.enabled = Boolean(session.enabled);
+      state.authenticated = Boolean(session.authenticated);
+    } catch (error) {
+      showError(error.message);
+      return;
+    }
+
+    if (!state.enabled) {
+      hide(el('loginCard'));
+      show(el('disabledCard'));
+      return;
+    }
+    if (state.authenticated) await showPanel();
+    else requireLogin();
+  })();
+})();
+</script>
+</body>
+</html>

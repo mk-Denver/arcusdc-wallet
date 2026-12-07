@@ -4,10 +4,12 @@ create table if not exists api_keys (
   id text primary key,
   kind text not null check (kind in ('secret', 'publishable')),
   key_hash text not null unique,
+  key_prefix text,
   label text,
   created_at timestamptz not null default now(),
   revoked_at timestamptz
 );
+alter table api_keys add column if not exists key_prefix text;
 
 create table if not exists invoices (
   id text primary key,

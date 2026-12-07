@@ -106,6 +106,11 @@ if (mode === 'live' && allowDemoPay && !bool('ALLOW_DEMO_PAY_IN_LIVE', false)) {
   throw new Error('ALLOW_DEMO_PAY is not allowed in live mode unless ALLOW_DEMO_PAY_IN_LIVE=true')
 }
 
+const adminPassword = str('ADMIN_PASSWORD')
+if (adminPassword && adminPassword.length < 8) {
+  throw new Error('ADMIN_PASSWORD must be at least 8 characters')
+}
+
 export const config = {
   port,
   databaseUrl: str('DATABASE_URL', 'postgres://arcpay:arcpay@localhost:5432/arcpay')!,
@@ -131,6 +136,9 @@ export const config = {
   operatorPrivateKey,
   bootstrapSecretKey: str('SECRET_KEY'),
   bootstrapPublishableKey: str('PUBLISHABLE_KEY'),
+  /** Password for the hosted wallet settings page. Unset disables /settings. */
+  adminPassword,
+  adminSessionSeconds: num('ADMIN_SESSION_SECONDS', 43_200),
   webhookUrl: str('WEBHOOK_URL'),
   webhookSecret: str('WEBHOOK_SECRET'),
   /** Allow webhook targets on private/link-local addresses (local development only). */

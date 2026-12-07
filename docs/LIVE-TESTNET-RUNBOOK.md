@@ -272,9 +272,12 @@ OPERATOR_PRIVATE_KEY=0x...
 RPC_URL_5042002=https://rpc.testnet.arc.io
 RPC_URL_84532=https://sepolia.base.org
 
-# ── API keys (create strong random values; only SHA-256 is stored) ──
-SECRET_KEY=sk_test_replace_me_with_32_bytes_of_entropy
-PUBLISHABLE_KEY=pk_test_replace_me_too
+# ── Hosted wallet settings + API keys ──
+ADMIN_PASSWORD=replace_me_min_8_chars
+# ADMIN_SESSION_SECONDS=43200
+# Generate keys in /settings; or bootstrap them here (only SHA-256 is stored):
+# SECRET_KEY=sk_test_replace_me_with_32_bytes_of_entropy
+# PUBLISHABLE_KEY=pk_test_replace_me_too
 
 # ── Webhooks ──
 WEBHOOK_URL=https://shop.example.com/arcpay/webhook
@@ -567,7 +570,9 @@ select type, object_id, created_at from events order by created_at desc limit 30
 | `CONFIRMATIONS` | no | block depth before detection (default 2 testnet / 12 mainnet) |
 | `WATCH_POLL_MS` | no | watcher tick interval |
 | `INVOICE_TTL_SECONDS` | no | invoice lifetime |
-| `SECRET_KEY` / `PUBLISHABLE_KEY` | yes in prod | API keys (hashed at rest) |
+| `ADMIN_PASSWORD` | for `/settings` | operator password (8+ chars); unset disables the settings page |
+| `ADMIN_SESSION_SECONDS` | no | admin session lifetime in seconds (default 43200) |
+| `SECRET_KEY` / `PUBLISHABLE_KEY` | optional | bootstrap API keys (hashed at rest); create/revoke in `/settings` |
 | `WEBHOOK_URL` / `WEBHOOK_SECRET` | optional | bootstrap webhook endpoint |
 | `WEBHOOK_ALLOW_PRIVATE` | no | allow private webhook targets (local dev only) |
 | `TRUST_PROXY` | no | honor `X-Forwarded-For` (only behind a trusted proxy) |

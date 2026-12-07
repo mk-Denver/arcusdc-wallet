@@ -7,7 +7,7 @@ import { startBackgroundLoops } from './watcher'
 
 await migrate()
 
-const keys = await ensureBootstrapKeys()
+await ensureBootstrapKeys()
 await ensureBootstrapEndpoint()
 
 const app = buildApi()
@@ -18,8 +18,10 @@ console.log(
   `[arcpay] listening on :${config.port} network=${config.network} mode=${config.mode} ` +
     `addressMode=${config.addressMode} chains=${config.chains.map((c) => c.chainId).join(',')}`,
 )
-if (keys.generated) {
-  console.log(`[arcpay] first run: generated API keys at ${keys.credentialsFile} — move them into SECRET_KEY / PUBLISHABLE_KEY and delete the file`)
+if (config.adminPassword) {
+  console.log(`[arcpay] wallet settings: ${config.publicBaseUrl}/settings`)
+} else {
+  console.log('[arcpay] wallet settings disabled: set ADMIN_PASSWORD (8+ chars) and open /settings to create API keys')
 }
 
 async function shutdown(): Promise<void> {

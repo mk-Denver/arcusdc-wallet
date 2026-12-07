@@ -38,17 +38,16 @@ writes) so you can integrate the API immediately. `POST /v1/dev/pay` (and the ch
 
 ```bash
 cp .env.example .env
+# set ADMIN_PASSWORD in .env (8+ characters)
 docker compose up --build
 ```
 
-Open `http://localhost:8787/health`. On first run the gateway generates an API key pair and writes
-it to `.data/credentials.json`:
+Open `http://localhost:8787/settings`, log in with your admin password, and generate a
+**secret** key (server-side) and a **publishable** key (browser/mobile). Each key is shown in
+plaintext exactly once. Use the secret key in the curl examples below.
 
-```json
-{ "secretKey": "sk_test_...", "publishableKey": "pk_test_..." }
-```
-
-Put them in `.env` as `SECRET_KEY` / `PUBLISHABLE_KEY` for stable keys, then restart.
+Prefer env bootstrap keys? Set `SECRET_KEY` / `PUBLISHABLE_KEY`; they are inserted on startup
+and also listed on the settings page.
 
 Running without Docker:
 
@@ -58,6 +57,18 @@ createdb arcpay           # or point DATABASE_URL at any Postgres
 bun run migrate
 bun run dev               # http://localhost:8787
 ```
+
+## Manage API keys (hosted wallet settings)
+
+`/settings` is protected by `ADMIN_PASSWORD` (unset disables the page):
+
+- Create multiple labeled **secret** and **publishable** keys.
+- Keys are stored as SHA-256 hashes and shown in plaintext only once.
+- Revoke a key at any time; its next API call returns `401`.
+- Admin sessions use an HttpOnly, SameSite=Strict signed cookie; logging out clears it.
+
+Never ship a secret key to a browser or mobile app. If the page is publicly reachable, put it
+behind TLS (and consider restricting `/settings` at your reverse proxy).
 
 ## Create an invoice (server-side, secret key)
 
@@ -182,9 +193,17 @@ await WebBrowser.openBrowserAsync(checkout_url) // returns when the deep link fi
 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
+| GET | `/` | – | redirect to `/settings` |
 | GET | `/health` | – | liveness |
 | GET | `/v1/config` | – | network, mode, chains, hub |
 | GET | `/checkout` | – | hosted page (reads `#token=`) |
+| GET | `/settings` | admin login | hosted wallet settings |
+| GET | `/v1/admin/session` | cookie | admin enabled/authenticated state |
+| POST | `/v1/admin/login` | password | set admin session cookie |
+| POST | `/v1/admin/logout` | cookie | clear admin session |
+| GET | `/v1/admin/keys` | admin | list API keys (prefix only) |
+| POST | `/v1/admin/keys` | admin | create a key (plaintext returned once) |
+| POST | `/v1/admin/keys/:id/revoke` | admin | revoke a key |
 | POST | `/v1/invoices` | secret | create invoice (`Idempotency-Key` supported) |
 | GET | `/v1/invoices` | secret | list (`?status=&limit=`) |
 | GET | `/v1/invoices/:id` | secret | fetch |
@@ -225,7 +244,8 @@ in `submitted` needs manual reconciliation.
 
 ## Production checklist
 
-- Set `SECRET_KEY` / `PUBLISHABLE_KEY`; delete `.data/credentials.json`.
+- Set `ADMIN_PASSWORD` (8+ characters) and generate keys from `/settings`; or set
+  `SECRET_KEY` / `PUBLISHABLE_KEY`. Revoke keys you no longer use.
 - Use your own RPC providers (`RPC_URL_<chainId>`); public RPCs are rate-limited.
 - Terminate TLS and put the service behind a reverse proxy; set `PUBLIC_BASE_URL` to the https URL.
 - Raise `CONFIRMATIONS` for mainnet finality; keep chain cursors backed up.
@@ -238,7 +258,7 @@ in `submitted` needs manual reconciliation.
 ```
 server/  config, chains, addresses (CREATE2), db (Bun.SQL), invoices, payments,
          watcher, dispatcher (sweep + CCTP), webhooks (outbox), api (Hono), index
-public/  checkout.html (hosted page)
+public/  checkout.html (hosted page), settings.html (API key management)
 sdk/     arcpay.js (server + browser client, webhook verifier)
 ```
 

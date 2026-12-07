@@ -6,7 +6,16 @@ import { config } from './config'
 import { sql } from './db'
 import { getChainById } from './chains'
 import { ApiError, badRequest, notFound, unauthorized } from './errors'
-import { hashToken, requireKey } from './keys'
+import {
+  adminEnabled,
+  assertSameOrigin,
+  clearAdminSession,
+  isAdminRequest,
+  requireAdmin,
+  setAdminCookie,
+  verifyAdminPassword,
+} from './admin'
+import { createApiKey, hashToken, listApiKeys, requireKey, revokeApiKey } from './keys'
 import { withIdempotency } from './idempotency'
 import { cancelInvoice, createInvoice, listInvoices, mustGetInvoice } from './invoices'
 import { listPaymentsForInvoice, simulatePayment } from './payments'
@@ -17,6 +26,7 @@ import { getChainById as chainById } from './chains'
 import type { InvoiceRow, TakeResponse } from './types'
 
 const rateBuckets = new Map<string, { count: number; resetAt: number }>()
+const adminLoginBuckets = new Map<string, { count: number; resetAt: number }>()
 let lastEviction = 0
 
 function clientKey(c: Context): string {
@@ -37,6 +47,27 @@ function evictStaleBuckets(now: number): void {
   for (const [key, bucket] of rateBuckets) {
     if (bucket.resetAt < now) rateBuckets.delete(key)
   }
+  for (const [key, bucket] of adminLoginBuckets) {
+    if (bucket.resetAt < now) adminLoginBuckets.delete(key)
+  }
+}
+
+function adminLoginLimit(c: Context): void {
+  const now = Date.now()
+  const ip = clientKey(c)
+  const bucket = adminLoginBuckets.get(ip)
+  if (!bucket || bucket.resetAt < now) {
+    adminLoginBuckets.set(ip, { count: 1, resetAt: now + 5 * 60_000 })
+    return
+  }
+  bucket.count += 1
+  if (bucket.count > 10) {
+    throw new ApiError(429, 'LOGIN_RATE_LIMITED', 'Too many login attempts; try again later')
+  }
+}
+
+function clearLoginLimit(c: Context): void {
+  adminLoginBuckets.delete(clientKey(c))
 }
 
 function rateLimit(c: Context): void {
@@ -122,9 +153,63 @@ export function buildApi(): Hono {
   app.get('/health', (c) => c.json({ ok: true, network: config.network, mode: config.mode, time: new Date().toISOString() }))
   app.get('/v1/config', (c) => c.json(clientConfig()))
 
+  app.get('/', (c) => c.redirect('/settings'))
+
   app.get('/checkout', async (c) => {
     const html = await Bun.file(new URL('../public/checkout.html', import.meta.url)).text()
     return c.html(html)
+  })
+
+  app.get('/settings', async (c) => {
+    const html = await Bun.file(new URL('../public/settings.html', import.meta.url)).text()
+    return c.html(html)
+  })
+
+  // ── Admin (hosted wallet settings) ────────────────────────────────────────
+  app.get('/v1/admin/session', (c) => c.json({ enabled: adminEnabled(), authenticated: isAdminRequest(c) }))
+
+  app.post('/v1/admin/login', async (c) => {
+    if (!adminEnabled()) throw new ApiError(503, 'ADMIN_DISABLED', 'Set ADMIN_PASSWORD to enable wallet settings')
+    adminLoginLimit(c)
+    assertSameOrigin(c)
+    const body = await readJson(c)
+    const password = typeof body.password === 'string' ? body.password : ''
+    const expected = config.adminPassword
+    if (!expected || !verifyAdminPassword(password, expected)) throw unauthorized('Invalid admin password')
+    clearLoginLimit(c)
+    setAdminCookie(c)
+    return c.json({ ok: true })
+  })
+
+  app.post('/v1/admin/logout', (c) => {
+    clearAdminSession(c)
+    return c.json({ ok: true })
+  })
+
+  app.get('/v1/admin/keys', async (c) => {
+    requireAdmin(c)
+    return c.json({ data: await listApiKeys() })
+  })
+
+  app.post('/v1/admin/keys', async (c) => {
+    requireAdmin(c)
+    assertSameOrigin(c)
+    const body = await readJson(c)
+    const kind = body.kind
+    if (kind !== 'secret' && kind !== 'publishable') {
+      throw badRequest('INVALID_KIND', 'kind must be "secret" or "publishable"')
+    }
+    const label = optString(body.label, 'label', 100)?.trim() || undefined
+    const created = await createApiKey(kind, label)
+    return c.json({ key: created.key, api_key: created.apiKey }, 201)
+  })
+
+  app.post('/v1/admin/keys/:id/revoke', async (c) => {
+    requireAdmin(c)
+    assertSameOrigin(c)
+    const revoked = await revokeApiKey(c.req.param('id'))
+    if (!revoked) throw notFound('Active API key not found')
+    return c.json({ api_key: revoked })
   })
 
   // ── Invoices (secret key) ─────────────────────────────────────────────────

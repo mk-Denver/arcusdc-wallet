@@ -5,13 +5,12 @@
  *   secret      - server-to-server only. Creates/reads invoices, manages webhooks.
  *   publishable - safe to ship to web/mobile. Only reads a checkout session.
  *
- * Only the SHA-256 of a key is stored. On first boot with no keys configured the
- * gateway generates a pair and writes it to `.data/credentials.json` (gitignored);
- * in production set SECRET_KEY / PUBLISHABLE_KEY in the environment instead.
+ * Only the SHA-256 of a key is stored. Keys are created from the hosted wallet
+ * settings page (`/settings`, protected by ADMIN_PASSWORD) or supplied once via
+ * SECRET_KEY / PUBLISHABLE_KEY in the environment.
  */
 
 import { createHash } from 'node:crypto'
-import { mkdirSync, writeFileSync } from 'node:fs'
 import type { Context } from 'hono'
 import { config } from './config'
 import { sql } from './db'
@@ -31,60 +30,68 @@ export function generatePublishableKey(network: string): string {
   return `pk_${network === 'mainnet' ? 'live' : 'test'}_${newToken('')}`
 }
 
+export interface ApiKeyView {
+  id: string
+  kind: ApiKeyKind
+  label: string | null
+  key_prefix: string | null
+  created_at: string | Date
+  revoked_at: string | Date | null
+}
+
 async function upsertKey(kind: ApiKeyKind, key: string): Promise<void> {
   await sql`
-    insert into api_keys (id, kind, key_hash, label)
-    values (${newId('key')}, ${kind}, ${hashToken(key)}, ${kind === 'secret' ? 'bootstrap secret' : 'bootstrap publishable'})
+    insert into api_keys (id, kind, key_hash, key_prefix, label)
+    values (
+      ${newId('key')}, ${kind}, ${hashToken(key)}, ${key.slice(0, 12)},
+      ${kind === 'secret' ? 'bootstrap secret' : 'bootstrap publishable'}
+    )
     on conflict (key_hash) do nothing
   `
 }
 
-export interface BootstrapKeys {
-  generated: boolean
-  secretKey?: string
-  publishableKey?: string
-  credentialsFile?: string
+/**
+ * Insert env-provided bootstrap keys. No keys are written to disk; create them
+ * from the hosted wallet settings page instead.
+ */
+export async function ensureBootstrapKeys(): Promise<void> {
+  if (config.bootstrapSecretKey) await upsertKey('secret', config.bootstrapSecretKey)
+  if (config.bootstrapPublishableKey) await upsertKey('publishable', config.bootstrapPublishableKey)
 }
 
-/** Ensure at least one secret + publishable key exists. Returns any generated plaintext keys. */
-export async function ensureBootstrapKeys(): Promise<BootstrapKeys> {
-  const existing = (await sql`select kind from api_keys where revoked_at is null`) as Array<{ kind: string }>
-  const hasSecret = existing.some((row) => row.kind === 'secret')
-  const hasPublishable = existing.some((row) => row.kind === 'publishable')
+export async function listApiKeys(): Promise<ApiKeyView[]> {
+  const rows = await sql`
+    select id, kind, label, key_prefix, created_at, revoked_at
+    from api_keys
+    order by created_at desc
+  `
+  return rows as ApiKeyView[]
+}
 
-  let secretKey = config.bootstrapSecretKey
-  let publishableKey = config.bootstrapPublishableKey
-  let generated = false
+export interface CreatedApiKey {
+  key: string
+  apiKey: ApiKeyView
+}
 
-  if (secretKey) await upsertKey('secret', secretKey)
-  else if (!hasSecret) {
-    secretKey = generateSecretKey(config.network)
-    await upsertKey('secret', secretKey)
-    generated = true
-  }
+/** Create a key and return the plaintext exactly once. */
+export async function createApiKey(kind: ApiKeyKind, label?: string): Promise<CreatedApiKey> {
+  const key = kind === 'secret' ? generateSecretKey(config.network) : generatePublishableKey(config.network)
+  const rows = await sql`
+    insert into api_keys (id, kind, key_hash, key_prefix, label)
+    values (${newId('key')}, ${kind}, ${hashToken(key)}, ${key.slice(0, 12)}, ${label ?? null})
+    returning id, kind, label, key_prefix, created_at, revoked_at
+  `
+  return { key, apiKey: rows[0] as ApiKeyView }
+}
 
-  if (publishableKey) await upsertKey('publishable', publishableKey)
-  else if (!hasPublishable) {
-    publishableKey = generatePublishableKey(config.network)
-    await upsertKey('publishable', publishableKey)
-    generated = true
-  }
-
-  if (!generated) return { generated: false }
-
-  const credentialsFile = '.data/credentials.json'
-  const payload = {
-    note: 'Generated once by arcusdc-wallet. Move these into SECRET_KEY / PUBLISHABLE_KEY env vars and delete this file.',
-    secretKey,
-    publishableKey,
-  }
-  try {
-    mkdirSync('.data', { recursive: true })
-    writeFileSync(credentialsFile, JSON.stringify(payload, null, 2))
-  } catch {
-    // best-effort; keys still exist in process memory
-  }
-  return { generated: true, secretKey, publishableKey, credentialsFile }
+export async function revokeApiKey(id: string): Promise<ApiKeyView | null> {
+  const rows = await sql`
+    update api_keys
+    set revoked_at = now()
+    where id = ${id} and revoked_at is null
+    returning id, kind, label, key_prefix, created_at, revoked_at
+  `
+  return (rows[0] as ApiKeyView | undefined) ?? null
 }
 
 function extractToken(c: Context): string | null {
