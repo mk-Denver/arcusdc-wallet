@@ -34,9 +34,11 @@ create table if not exists invoices (
   payment_tx_hash text,
   expires_at timestamptz not null,
   paid_at timestamptz,
+  cancelled_at timestamptz,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+alter table invoices add column if not exists cancelled_at timestamptz;
 create index if not exists invoices_status_idx on invoices (status);
 create index if not exists invoices_deposit_idx on invoices (deposit_address);
 create unique index if not exists invoices_external_id_idx on invoices (external_id) where external_id is not null;

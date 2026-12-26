@@ -606,6 +606,85 @@ describe('round 2 fallback and recovery regressions', () => {
     expect(payments).toHaveLength(1)
   })
 
+  test('Round 4: old null-block sweep does not under-credit a later missed deposit', async () => {
+    const { invoice } = await createInvoice({ amount: '10.00' })
+    const oldPaymentId = newId('pay')
+    await sql`
+      insert into payments (id, invoice_id, chain_id, asset, amount_micro, tx_hash, log_index, status, swept_block_number)
+      values (${oldPaymentId}, ${invoice.id}, ${config.hub.chainId}, 'USDC', '3000000', ${`0xoldsweep${Date.now()}`}, 0, 'swept', null)
+    `
+    await sql`
+      insert into sweeps (id, invoice_id, source_chain_id, amount_micro, status, tx_hashes, updated_at)
+      values (${`swp_${oldPaymentId}`}, ${invoice.id}, ${config.hub.chainId}, '3000000', 'completed', '["0xlive"]'::jsonb, now() - interval '2 hours')
+    `
+    await sql`update invoices set amount_paid_micro = 3000000, status = 'open' where id = ${invoice.id}`
+
+    const credited = await creditBalanceFallback({
+      invoiceId: invoice.id,
+      chainId: config.hub.chainId,
+      blockNumber: 200n,
+      observationId: 'later_missed',
+      readFinalizedBalance: async () => 7_000_000n,
+    })
+    expect(credited?.payment.amount_micro.toString()).toBe('7000000')
+    expect(toMicro((await mustGetInvoice(invoice.id)).amount_paid_micro)).toBe(10_000_000n)
+    expect((await mustGetInvoice(invoice.id)).status).toBe('paid')
+  })
+
+  test('Round 4: cancelled invoice records the full later missed deposit after an old null-block sweep', async () => {
+    const { invoice } = await createInvoice({ amount: '10.00' })
+    await cancelInvoice(invoice.id)
+    const oldPaymentId = newId('pay')
+    await sql`
+      insert into payments (id, invoice_id, chain_id, asset, amount_micro, tx_hash, log_index, status, swept_block_number)
+      values (${oldPaymentId}, ${invoice.id}, ${config.hub.chainId}, 'USDC', '3000000', ${`0xoldcancel${Date.now()}`}, 0, 'swept', null)
+    `
+    await sql`
+      insert into sweeps (id, invoice_id, source_chain_id, amount_micro, status, tx_hashes, updated_at)
+      values (${`swp_${oldPaymentId}`}, ${invoice.id}, ${config.hub.chainId}, '3000000', 'completed', '["0xlive"]'::jsonb, now() - interval '2 hours')
+    `
+
+    await reconcileInvoiceBalance(arc, await mustGetInvoice(invoice.id), 200n, async () => 7_000_000n)
+    const unmatched = await sql`select amount_micro from payments where invoice_id = ${invoice.id} and status = 'unmatched'`
+    expect(unmatched).toHaveLength(1)
+    expect(String(unmatched[0]?.amount_micro)).toBe('7000000')
+  })
+
+  test('Round 4: a recent live null-block sweep still avoids double-credit', async () => {
+    const { invoice } = await createInvoice({ amount: '4.00' })
+    const paid = await ingestPayment({
+      invoiceId: invoice.id,
+      chainId: config.hub.chainId,
+      amountMicro: 4_000_000n,
+      txHash: `0xrecentnull${Date.now()}`,
+      logIndex: 0,
+      blockNumber: 90n,
+    })
+    expect(paid?.invoice.status).toBe('paid')
+    await sql`
+      update payments
+      set status = 'swept', swept_block_number = null
+      where id = ${paid!.payment.id}
+    `
+    await sql`
+      update sweeps
+      set status = 'completed', block_number = null, tx_hashes = '["0xlive"]'::jsonb, updated_at = now()
+      where id = ${`swp_${paid!.payment.id}`}
+    `
+
+    const credited = await creditBalanceFallback({
+      invoiceId: invoice.id,
+      chainId: config.hub.chainId,
+      blockNumber: 100n,
+      observationId: 'recent_null',
+      readFinalizedBalance: async () => 4_000_000n,
+    })
+    expect(credited).toBeNull()
+    const payments = await sql`select id from payments where invoice_id = ${invoice.id}`
+    expect(payments).toHaveLength(1)
+    expect((await mustGetInvoice(invoice.id)).status).toBe('paid')
+  })
+
   test('Low: fallback created flag follows a real insert, not detected status', async () => {
     const { invoice } = await createInvoice({ amount: '1.00' })
     const first = await creditBalanceFallback({

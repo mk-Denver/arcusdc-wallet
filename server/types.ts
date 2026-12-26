@@ -24,6 +24,7 @@ export interface InvoiceRow {
   payment_tx_hash: string | null
   expires_at: string | Date
   paid_at: string | Date | null
+  cancelled_at: string | Date | null
   created_at: string | Date
   updated_at: string | Date
 }

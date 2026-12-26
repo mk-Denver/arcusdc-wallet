@@ -259,23 +259,35 @@ export async function unsweptPaymentTotal(invoiceId: string, db: SqlClient = sql
 
 /**
  * Funds that were still at the deposit address at `finalizedBlock`.
- * A payment swept after that height (or with an unknown sweep block) was still
- * present when `balanceOf` was read at `finalizedBlock`.
+ * A payment swept after that height was still present. A swept row with an
+ * unknown block counts as present only for a recent live sweep; old,
+ * pre-upgrade, and simulated sweeps are treated as already gone.
  */
 export async function accountedBalanceAt(
   invoiceId: string,
   finalizedBlock: bigint,
   db: SqlClient = sql,
 ): Promise<bigint> {
+  const grace = config.paymentGraceSeconds
   const rows = await db`
-    select coalesce(sum(amount_micro), 0)::text as total
-    from payments
-    where invoice_id = ${invoiceId}
+    select coalesce(sum(p.amount_micro), 0)::text as total
+    from payments p
+    left join sweeps s on s.id = 'swp_' || p.id
+    where p.invoice_id = ${invoiceId}
       and (
-        status in ('detected', 'confirmed', 'sweep_failed', 'unmatched')
+        p.status in ('detected', 'confirmed', 'sweep_failed', 'unmatched')
         or (
-          status = 'swept'
-          and (swept_block_number is null or swept_block_number > ${finalizedBlock.toString()})
+          p.status = 'swept'
+          and (
+            p.swept_block_number > ${finalizedBlock.toString()}
+            or (
+              p.swept_block_number is null
+              and coalesce(p.tx_hash, '') not like 'sim_%'
+              and s.id is not null
+              and coalesce(s.tx_hashes::text, '') not like '%sim:sweep:%'
+              and s.updated_at > now() - (${grace} * interval '1 second')
+            )
+          )
         )
       )
   `

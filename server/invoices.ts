@@ -161,7 +161,7 @@ export async function cancelInvoice(id: string): Promise<InvoiceRow> {
   }
   const rows = await sql`
     update invoices
-    set status = 'cancelled', updated_at = now()
+    set status = 'cancelled', cancelled_at = now(), updated_at = now()
     where id = ${id} and status = 'open'
     returning *
   `

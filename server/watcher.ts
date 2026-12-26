@@ -47,8 +47,12 @@ export async function loadWatchInvoices(): Promise<InvoiceRow[]> {
     select * from invoices
     where status = 'open'
        or (
-         status in ('expired', 'cancelled', 'underpaid')
-         and greatest(expires_at, updated_at) > now() - (${grace} * interval '1 second')
+         status in ('expired', 'underpaid')
+         and expires_at > now() - (${grace} * interval '1 second')
+       )
+       or (
+         status = 'cancelled'
+         and coalesce(cancelled_at, expires_at) > now() - (${grace} * interval '1 second')
        )
   `
   return rows as InvoiceRow[]
