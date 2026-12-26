@@ -32,7 +32,7 @@
   .badges { display: flex; gap: 6px; margin-left: auto; }
   .badge { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; text-transform: uppercase; letter-spacing: .06em; }
   .nav { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 18px; }
-  .nav a, .tab {
+  .nav a, .nav .tab, .tab {
     text-decoration: none;
     border: 1px solid var(--line);
     background: transparent;
@@ -82,16 +82,20 @@
   .qr { display: block; margin: 8px auto 14px; width: 220px; height: 220px; border-radius: 14px; background: #fff; padding: 10px; }
   .addr { display: flex; gap: 8px; align-items: center; }
   .addr code { flex: 1; font-size: 12px; background: #0c1220; border: 1px solid var(--line); border-radius: 10px; padding: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .row { display: flex; justify-content: space-between; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .row { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
   .row:last-child { border-bottom: none; }
+  .row-main { min-width: 0; flex: 1 1 auto; }
   .amt.in { color: var(--ok); }
   .amt.out { color: #ffd3d8; }
-  .meta { color: var(--muted); font-size: 12px; margin-top: 4px; }
-  .pill { display: inline-block; font-size: 11px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+  .meta { color: var(--muted); font-size: 12px; margin-top: 4px; overflow-wrap: anywhere; }
+  .pill { display: inline-flex; align-items: center; height: 22px; font-size: 11px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); text-transform: uppercase; letter-spacing: .05em; white-space: nowrap; flex: 0 0 auto; }
+  .amt { white-space: nowrap; flex: 0 0 auto; padding-top: 1px; }
   .empty { color: var(--muted); font-size: 13px; border: 1px dashed var(--line); border-radius: 12px; padding: 22px; text-align: center; }
   .quote { color: var(--muted); font-size: 13px; margin: 0 0 12px; }
   [hidden] { display: none !important; }
   @media (max-width: 640px) {
+    body { padding-left: 14px; padding-right: 14px; }
+    .card { padding: 18px; }
     .balance { font-size: 36px; }
     .badges { display: none; }
     .actions { grid-template-columns: 1fr; }
@@ -130,8 +134,8 @@
 
   <section id="panel" hidden>
     <nav class="nav" aria-label="Wallet sections">
-      <a href="/" class="active">Wallet</a>
-      <a href="/#payments" id="navPayments">Payments</a>
+      <button id="navWallet" class="tab active" type="button">Wallet</button>
+      <button id="navPayments" class="tab" type="button">Payments</button>
       <a href="/developers">Developers</a>
       <a href="/settings">API keys</a>
     </nav>
@@ -171,6 +175,7 @@
           </label>
           <button class="primary" type="submit">Credit simulated balance</button>
         </form>
+        <div id="receiveOk" class="okbox" hidden></div>
         <div style="margin-top:14px">
           <button id="closeReceive" class="ghost" type="button">Back to wallet</button>
         </div>
@@ -269,10 +274,24 @@
     hide(el('receiveView'));
     hide(el('sendView'));
     hide(el('paymentsView'));
+    el('navWallet').classList.toggle('active', name !== 'payments');
+    el('navPayments').classList.toggle('active', name === 'payments');
     if (name === 'receive') show(el('receiveView'));
     else if (name === 'send') show(el('sendView'));
     else if (name === 'payments') show(el('paymentsView'));
     else show(el('homeView'));
+  }
+
+  function formatBalance(value) {
+    var n = Number(value);
+    if (!Number.isFinite(n)) return value;
+    return n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 6 });
+  }
+
+  function shortAddr(value) {
+    if (!value || typeof value !== 'string') return value;
+    if (value.indexOf('0x') === 0 && value.length > 16) return value.slice(0, 8) + '…' + value.slice(-4);
+    return value;
   }
 
   function renderActivity(rows) {
@@ -287,11 +306,12 @@
       var item = document.createElement('div');
       item.className = 'row';
       var left = document.createElement('div');
+      left.className = 'row-main';
       var title = document.createElement('div');
       title.textContent = row.kind === 'invoice' ? 'Invoice payment' : (row.direction === 'in' ? 'Received' : 'Sent');
       var meta = document.createElement('div');
       meta.className = 'meta';
-      meta.textContent = (row.memo || row.counterparty || row.invoice_id || row.status) +
+      meta.textContent = (row.memo || shortAddr(row.counterparty) || row.invoice_id || row.status) +
         (row.created_at ? ' · ' + new Date(row.created_at).toLocaleString() : '');
       left.appendChild(title);
       left.appendChild(meta);
@@ -316,11 +336,12 @@
       var item = document.createElement('div');
       item.className = 'row';
       var left = document.createElement('div');
+      left.className = 'row-main';
       var title = document.createElement('div');
-      title.textContent = (invoice.description || invoice.id) + ' · ' + invoice.amount + ' USDC';
+      title.textContent = (invoice.description || 'Payment request') + ' · ' + invoice.amount + ' USDC';
       var meta = document.createElement('div');
       meta.className = 'meta';
-      meta.textContent = invoice.id + ' · paid ' + invoice.amount_paid + ' · ' + (invoice.deposit_address || '');
+      meta.textContent = invoice.id + ' · paid ' + invoice.amount_paid + ' · ' + shortAddr(invoice.deposit_address || '');
       left.appendChild(title);
       left.appendChild(meta);
       var pill = document.createElement('span');
@@ -336,7 +357,7 @@
     state.overview = data;
     el('networkBadge').textContent = data.network;
     el('modeBadge').textContent = data.mode;
-    el('balance').textContent = data.balance;
+    el('balance').textContent = formatBalance(data.balance);
     el('chainLine').textContent = data.chain + ' · chain id ' + data.chain_id;
     el('addressHint').textContent = data.address;
     el('receiveAddress').textContent = data.address;
@@ -416,12 +437,15 @@
     requireLogin();
   });
 
-  el('openReceive').addEventListener('click', function () { hideError(); setView('receive'); });
+  el('openReceive').addEventListener('click', function () { hideError(); hide(el('receiveOk')); setView('receive'); });
   el('openSend').addEventListener('click', function () { hideError(); hide(el('sendOk')); setView('send'); });
-  el('closeReceive').addEventListener('click', function () { setView('home'); });
-  el('closeSend').addEventListener('click', function () { setView('home'); });
-  el('navPayments').addEventListener('click', function (event) {
-    event.preventDefault();
+  el('closeReceive').addEventListener('click', function () { setView('home'); history.replaceState(null, '', '/'); });
+  el('closeSend').addEventListener('click', function () { setView('home'); history.replaceState(null, '', '/'); });
+  el('navWallet').addEventListener('click', function () {
+    setView('home');
+    history.replaceState(null, '', '/');
+  });
+  el('navPayments').addEventListener('click', function () {
     setView('payments');
     history.replaceState(null, '', '/#payments');
   });
@@ -440,10 +464,11 @@
     event.preventDefault();
     hideError();
     try {
-      await api('/v1/admin/wallet/simulate-receive', { method: 'POST', body: { amount: el('simAmount').value } });
+      var credited = await api('/v1/admin/wallet/simulate-receive', { method: 'POST', body: { amount: el('simAmount').value } });
       el('simAmount').value = '';
       await loadWallet();
-      setView('home');
+      el('receiveOk').textContent = 'Received ' + credited.transfer.amount + ' USDC. New balance is on the wallet home.';
+      show(el('receiveOk'));
     } catch (error) {
       if (error.status === 401) return requireLogin();
       showError(error.message);
