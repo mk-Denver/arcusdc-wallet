@@ -269,8 +269,8 @@ Live settlement uses the deterministic forwarder + hub contracts on the active c
 > (contract deployment, `.env`, preflight, real end-to-end test, reconciliation, troubleshooting).
 
 1. Deploy `DepositForwarderFactory` (which deploys its `DepositForwarder` implementation) and the
-   custody hub on Arc. Contract sources live in the upstream `unistable` project
-   (`DepositForwarder.sol`, `DepositForwarderFactory.sol`, `UniStableHub.sol`).
+   custody hub on Arc. Contract sources live in [`contracts/`](contracts/), vendored from
+   [mk-Denver/unistable](https://github.com/mk-Denver/unistable).
 2. Set `FACTORY_ADDRESS`, `FORWARDER_IMPL_ADDRESS`, `HUB_ADDRESS` (or `HUB_ADDRESS_<chainId>`),
    `ARC_TREASURY_ADDRESS`, and a funded `OPERATOR_PRIVATE_KEY` with operator/payout role.
 3. Set `PAYMENTS_MODE=live`, `PAYMENTS_NETWORK=testnet|mainnet`, and run.
@@ -317,6 +317,7 @@ server/  config, chains (registry), gas, addresses (CREATE2), db (Bun.SQL), wall
          invoices, payments, watcher, dispatcher (sweep + payout), webhooks (outbox), api (Hono), index
 public/  wallet.html (balance / receive / send), checkout.html, settings.html
 sdk/     arcpay.js (server + browser client, webhook verifier)
+contracts/  UniStable hub, deposit forwarder factory, Foundry tests
 ```
 
 ## Tests
