@@ -118,7 +118,8 @@ export async function listEndpoints() {
 }
 
 export async function listDeliveries(limit = 50) {
-  const capped = Math.min(Math.max(limit, 1), 200)
+  const numeric = Number(limit)
+  const capped = Number.isFinite(numeric) ? Math.min(Math.max(Math.trunc(numeric), 1), 200) : 50
   return sql`
     select id, event_id, event_type, status, attempts, last_http_status, last_error, next_attempt_at, created_at, delivered_at
     from webhook_deliveries order by created_at desc limit ${capped}

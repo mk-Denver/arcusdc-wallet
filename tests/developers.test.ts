@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { migrate, sql } from '../server/db'
 import { hashToken } from '../server/keys'
 import { buildApi } from '../server/api'
@@ -8,6 +8,7 @@ import { config } from '../server/config'
 
 const SECRET = 'sk_test_developers_view'
 const ADMIN = 'developers-admin-pass'
+const previousWebhookAllowPrivate = process.env.WEBHOOK_ALLOW_PRIVATE
 
 function cookieFrom(res: Response): string {
   const raw = res.headers.get('set-cookie') ?? ''
@@ -113,4 +114,9 @@ describe('developers / integrations endpoints', () => {
     expect(body.verified).toBe(false)
     expect(body.match).toBeNull()
   })
+})
+
+afterAll(() => {
+  if (previousWebhookAllowPrivate === undefined) delete process.env.WEBHOOK_ALLOW_PRIVATE
+  else process.env.WEBHOOK_ALLOW_PRIVATE = previousWebhookAllowPrivate
 })

@@ -173,10 +173,14 @@ export async function cancelInvoice(id: string): Promise<InvoiceRow> {
   return updated
 }
 
+type SqlClient = typeof sql
+
 /** Recompute amount_paid + status from confirmed payments, emitting transitions. */
-export async function recomputeInvoice(invoiceId: string): Promise<InvoiceRow> {
-  const invoice = await mustGetInvoice(invoiceId)
-  const sums = await sql`
+export async function recomputeInvoice(invoiceId: string, db: SqlClient = sql): Promise<InvoiceRow> {
+  const invoiceRows = await db`select * from invoices where id = ${invoiceId} limit 1`
+  const invoice = invoiceRows[0] as InvoiceRow | undefined
+  if (!invoice) throw notFound(`Invoice ${invoiceId} not found`)
+  const sums = await db`
     select coalesce(sum(amount_micro), 0)::text as total
     from payments
     where invoice_id = ${invoiceId} and status in ('confirmed', 'swept')
@@ -198,13 +202,13 @@ export async function recomputeInvoice(invoiceId: string): Promise<InvoiceRow> {
     }
   }
 
-  const rows = await sql`
+  const rows = await db`
     update invoices
     set amount_paid_micro = ${paid.toString()}, status = ${status}, paid_at = ${paidAt}, updated_at = now()
     where id = ${invoiceId} and status <> 'cancelled'
     returning *
   `
-  const updated = (rows[0] as InvoiceRow | undefined) ?? (await mustGetInvoice(invoiceId))
+  const updated = (rows[0] as InvoiceRow | undefined) ?? ((await db`select * from invoices where id = ${invoiceId} limit 1`)[0] as InvoiceRow)
 
   if (status !== invoice.status) {
     const map: Partial<Record<InvoiceStatus, string>> = {

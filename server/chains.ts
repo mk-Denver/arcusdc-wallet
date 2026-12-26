@@ -43,6 +43,12 @@ export interface ChainDefinition {
   key: string
   usdcDecimals: number
   nativeGas: NativeGasConfig
+  /**
+   * Optional system emitter for native-asset Transfer logs.
+   * Arc: `0xffffFFFfFFffffffffffffffFfFFFfffFFFfFFfE` emits 18-decimal USDC transfers.
+   * Leave unset on chains where native sends are not invoice payments.
+   */
+  nativeTransferEmitter?: `0x${string}`
   networks: Record<NetworkKind, ChainNetworkDefinition>
 }
 
@@ -62,6 +68,7 @@ export const CHAINS = {
       minFeePerGasWei: 20_000_000_000n, // 20 gwei floor
       defaultPriorityFeePerGasWei: 1_000_000_000n, // 1 gwei tip
     },
+    nativeTransferEmitter: '0xffffFFFfFFffffffffffffffFfFFFfffFFFfFFfE',
     networks: {
       testnet: {
         chainId: 5042002,
@@ -94,6 +101,7 @@ export interface ChainConfig {
   explorer: string
   rpc: string
   nativeGas: NativeGasConfig
+  nativeTransferEmitter: `0x${string}` | null
 }
 
 export function registeredChainKeys(): ChainKey[] {
@@ -118,6 +126,7 @@ export function resolveChain(key: ChainKey, network: NetworkKind): ChainConfig {
     explorer: net.explorer,
     rpc: net.rpc,
     nativeGas: definition.nativeGas,
+    nativeTransferEmitter: definition.nativeTransferEmitter ?? null,
   }
 }
 

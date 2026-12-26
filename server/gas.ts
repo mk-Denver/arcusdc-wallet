@@ -42,11 +42,21 @@ export function clampMaxFeePerGas(chain: ChainConfig, suggested: bigint | null |
   return suggested
 }
 
-export function clampPriorityFeePerGas(chain: ChainConfig, suggested: bigint | null | undefined): bigint {
-  if (suggested === null || suggested === undefined || suggested <= 0n) {
-    return chain.nativeGas.defaultPriorityFeePerGasWei
-  }
-  return suggested
+export function clampPriorityFeePerGas(
+  chain: ChainConfig,
+  suggested: bigint | null | undefined,
+  maxFeePerGas?: bigint,
+): bigint {
+  const fallback = chain.nativeGas.defaultPriorityFeePerGasWei
+  let priority = suggested === null || suggested === undefined || suggested <= 0n ? fallback : suggested
+  if (maxFeePerGas !== undefined && priority > maxFeePerGas) priority = maxFeePerGas
+  return priority
+}
+
+/** Add a 20% safety margin to an estimated gas limit. */
+export function withGasMargin(estimate: bigint, marginBps = 2_000n): bigint {
+  if (estimate <= 0n) return 21_000n
+  return (estimate * (10_000n + marginBps) + 9_999n) / 10_000n
 }
 
 /** Worst-case fee in native wei: gasLimit * maxFeePerGas. */

@@ -20,11 +20,17 @@ import { sql } from './db'
 import { emitEvent } from './webhooks'
 import { mustGetInvoice } from './invoices'
 import { toMicro } from './money'
-import { assertOperatorGas, factoryAbi, getPublicClient, getWalletClient, hubAbi } from './rpc'
+import {
+  assertOperatorGas,
+  assertSuccessfulReceipt,
+  factoryAbi,
+  getPublicClient,
+  getWalletClient,
+  hubAbi,
+  operatorAddress,
+} from './rpc'
+import { withGasMargin } from './gas'
 import type { SweepRow } from './types'
-
-/** Conservative gas budget for sweep + payout before estimating each call. */
-const SWEEP_GAS_BUDGET = 800_000n
 
 async function setSweepStatus(id: string, status: string, txHashes: string[], error: string | null = null): Promise<void> {
   await sql`
@@ -114,21 +120,33 @@ async function settleSameChain(sweep: SweepRow, txHashes: string[]): Promise<voi
   }
   if (config.addressMode !== 'factory') throw new Error('Deposit addresses are demo-mode; refusing live sweep')
 
-  const fees = await assertOperatorGas(chain, SWEEP_GAS_BUDGET)
   const wallet = getWalletClient(chain)
   const pub = getPublicClient(chain)
   const salt = invoice.salt as Hex
+  const operator = operatorAddress()
+
+  const sweepGas = withGasMargin(
+    await pub.estimateContractGas({
+      account: operator,
+      address: factory,
+      abi: factoryAbi,
+      functionName: 'sweep',
+      args: [salt, chain.usdc],
+    }),
+  )
+  const sweepFees = await assertOperatorGas(chain, sweepGas)
 
   const sweepHash = await wallet.writeContract({
     address: factory,
     abi: factoryAbi,
     functionName: 'sweep',
     args: [salt, chain.usdc],
-    maxFeePerGas: fees.maxFeePerGas,
-    maxPriorityFeePerGas: fees.maxPriorityFeePerGas,
+    maxFeePerGas: sweepFees.maxFeePerGas,
+    maxPriorityFeePerGas: sweepFees.maxPriorityFeePerGas,
   })
-  await pub.waitForTransactionReceipt({ hash: sweepHash })
+  const sweepReceipt = await pub.waitForTransactionReceipt({ hash: sweepHash })
   txHashes.push(sweepHash)
+  assertSuccessfulReceipt(sweepReceipt, 'sweep', sweepHash)
 
   await setSweepStatus(sweep.id, 'submitted', txHashes)
   await emitEvent('sweep.submitted', sweep.id, {
@@ -139,32 +157,58 @@ async function settleSameChain(sweep: SweepRow, txHashes: string[]): Promise<voi
     sweep_tx: sweepHash,
   })
 
+  const payoutGas = withGasMargin(
+    await pub.estimateContractGas({
+      account: operator,
+      address: hubAddress,
+      abi: hubAbi,
+      functionName: 'payout',
+      args: [salt, chain.usdc, treasury, amount],
+    }),
+  )
+  const payoutFees = await assertOperatorGas(chain, payoutGas)
+
   const payoutHash = await wallet.writeContract({
     address: hubAddress,
     abi: hubAbi,
     functionName: 'payout',
     args: [salt, chain.usdc, treasury, amount],
-    maxFeePerGas: fees.maxFeePerGas,
-    maxPriorityFeePerGas: fees.maxPriorityFeePerGas,
+    maxFeePerGas: payoutFees.maxFeePerGas,
+    maxPriorityFeePerGas: payoutFees.maxPriorityFeePerGas,
   })
-  await pub.waitForTransactionReceipt({ hash: payoutHash })
+  const payoutReceipt = await pub.waitForTransactionReceipt({ hash: payoutHash })
   txHashes.push(payoutHash)
+  assertSuccessfulReceipt(payoutReceipt, 'payout', payoutHash)
   await completeSweep(sweep, txHashes, false)
 }
 
-async function runLiveSweep(sweep: SweepRow, txHashes: string[]): Promise<void> {
-  const chain = getChainById(sweep.source_chain_id)
-  if (!chain) throw new Error(`Unknown chain ${sweep.source_chain_id}`)
-  if (!config.chains.some((active) => active.chainId === chain.chainId)) {
-    throw new Error(`Chain ${chain.name} is not active; refusing live sweep`)
-  }
+export function sweepChainSupported(chainId: number): boolean {
+  const chain = getChainById(chainId)
+  return Boolean(chain && config.chains.some((active) => active.chainId === chain.chainId))
+}
 
+async function runLiveSweep(sweep: SweepRow, txHashes: string[]): Promise<void> {
   // Same-chain payout is the default. A future chain that cannot pay the
   // treasury locally would branch here on chain.key with its own strategy.
   await settleSameChain(sweep, txHashes)
 }
 
+async function skipUnsupportedSweep(sweep: SweepRow): Promise<boolean> {
+  if (sweepChainSupported(sweep.source_chain_id)) return false
+  console.warn(
+    `[dispatcher] skipping sweep ${sweep.id}: chain ${sweep.source_chain_id} is unknown or no longer active`,
+  )
+  await sql`
+    update sweeps
+    set status = 'pending', error = ${`skipped: unsupported chain ${sweep.source_chain_id}`}, updated_at = now()
+    where id = ${sweep.id}
+  `
+  return true
+}
+
 async function runSweep(sweep: SweepRow): Promise<void> {
+  if (await skipUnsupportedSweep(sweep)) return
+
   if (config.mode === 'simulate' || config.addressMode === 'demo') {
     const refs = [`sim:sweep:${sweep.id}`]
     await setSweepStatus(sweep.id, 'completed', refs)

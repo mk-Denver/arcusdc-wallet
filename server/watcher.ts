@@ -1,23 +1,25 @@
 /**
- * Deposit watcher: scans USDC Transfer logs to open invoices' deposit addresses on
- * every configured chain, records + confirms matured payments, then settles sweeps.
+ * Deposit watcher: scans USDC Transfer logs to watched invoices' deposit addresses
+ * on every configured chain, records + confirms matured payments, then settles sweeps.
  *
  * Scanning only up to `head - CONFIRMATIONS` is what enforces finality. On first run
  * for a chain the cursor starts at the current head (historical deposits are not
  * replayed). Simulate mode does not scan chains; POST /v1/dev/pay drives payments.
  *
- * Logs are filtered by the chain's USDC ERC-20 address. On Arc that contract is the
- * 6-decimal interface of the native USDC balance; matching the emitter avoids
- * double-counting the 18-decimal system Transfer.
+ * On Arc, ERC-20 transfers emit a 6-decimal log from the USDC contract and native
+ * sends emit an 18-decimal log from the system emitter. The scanner reads both
+ * (when chain metadata provides nativeTransferEmitter), scales native amounts to
+ * micro-USDC, and dedupes by tx hash + recipient. A balanceOf fallback catches
+ * deposits whose logs were missed.
  */
 
 import type { Address } from 'viem'
 import { config } from './config'
 import { sql } from './db'
 import { expireDueInvoices } from './invoices'
-import { confirmPayment, recordPayment } from './payments'
+import { ingestPayment, unsweptPaymentTotal } from './payments'
 import { processPendingSweeps } from './dispatcher'
-import { headBlock, scanIncomingTransfers } from './rpc'
+import { getUsdcBalance, headBlock, scanIncomingTransfers } from './rpc'
 import { deliverDue } from './webhooks'
 import type { InvoiceRow } from './types'
 
@@ -38,10 +40,50 @@ async function setCursor(chainId: number, block: bigint): Promise<void> {
   `
 }
 
+/** Invoices the watcher should still match, including a grace window after expiry/cancel. */
+export async function loadWatchInvoices(): Promise<InvoiceRow[]> {
+  const grace = config.paymentGraceSeconds
+  const rows = await sql`
+    select * from invoices
+    where status = 'open'
+       or (
+         status in ('expired', 'cancelled', 'underpaid')
+         and greatest(expires_at, updated_at) > now() - (${grace} * interval '1 second')
+       )
+  `
+  return rows as InvoiceRow[]
+}
+
+async function reconcileBalances(chain: (typeof config.chains)[number], invoices: InvoiceRow[]): Promise<void> {
+  for (const invoice of invoices) {
+    try {
+      const balance = await getUsdcBalance(chain, invoice.deposit_address as Address)
+      const unswept = await unsweptPaymentTotal(invoice.id)
+      if (balance <= unswept) continue
+      const missing = balance - unswept
+      console.warn(
+        `[watcher] ${chain.name} balanceOf fallback for ${invoice.id}: on-chain ${balance} > recorded unswept ${unswept}; recording ${missing}`,
+      )
+      await ingestPayment({
+        invoiceId: invoice.id,
+        chainId: chain.chainId,
+        amountMicro: missing,
+        txHash: `recon_${invoice.id}_${balance.toString()}`,
+        logIndex: 0,
+        blockNumber: null,
+        fromAddress: null,
+      })
+    } catch (error) {
+      console.warn(
+        `[watcher] ${chain.name} balance reconciliation failed for ${invoice.id}: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+  }
+}
+
 /** Poll every active chain. Exported for tests. */
 export async function pollChains(): Promise<void> {
-  const open = await sql`select * from invoices where status = 'open' and expires_at > now()`
-  const invoices = open as InvoiceRow[]
+  const invoices = await loadWatchInvoices()
   if (invoices.length === 0) return
 
   const byAddress = new Map<string, InvoiceRow>()
@@ -58,8 +100,22 @@ export async function pollChains(): Promise<void> {
       const transfers = await scanIncomingTransfers(chain, addresses, cursor + 1n, finalized)
       for (const transfer of transfers) {
         const invoice = byAddress.get(transfer.to.toLowerCase())
-        if (!invoice) continue
-        const payment = await recordPayment({
+        if (!invoice) {
+          console.warn(
+            `[watcher] unmatched deposit on ${chain.name}: tx=${transfer.txHash} to=${transfer.to} amount=${transfer.value.toString()}`,
+          )
+          continue
+        }
+        if (invoice.status === 'cancelled') {
+          console.warn(
+            `[watcher] late deposit for cancelled invoice ${invoice.id}: tx=${transfer.txHash} amount=${transfer.value.toString()}`,
+          )
+        } else if (invoice.status !== 'open') {
+          console.warn(
+            `[watcher] late deposit for ${invoice.status} invoice ${invoice.id}: tx=${transfer.txHash} amount=${transfer.value.toString()}`,
+          )
+        }
+        await ingestPayment({
           invoiceId: invoice.id,
           chainId: chain.chainId,
           amountMicro: transfer.value,
@@ -68,8 +124,8 @@ export async function pollChains(): Promise<void> {
           blockNumber: transfer.blockNumber,
           fromAddress: transfer.from,
         })
-        if (payment) await confirmPayment(payment.id)
       }
+      await reconcileBalances(chain, invoices)
       await setCursor(chain.chainId, finalized)
     } catch (error) {
       console.warn(`[watcher] ${chain.name} poll failed: ${error instanceof Error ? error.message : String(error)}`)
@@ -81,8 +137,8 @@ export async function tick(): Promise<void> {
   if (busy) return
   busy = true
   try {
-    await expireDueInvoices()
     if (config.mode === 'live') await pollChains()
+    await expireDueInvoices()
     await processPendingSweeps()
     await deliverDue()
   } catch (error) {

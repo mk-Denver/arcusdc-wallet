@@ -34,6 +34,12 @@ describe('Arc gas and shared USDC balance', () => {
     expect(clampPriorityFeePerGas(arc, 2_000_000_000n)).toBe(2_000_000_000n)
   })
 
+  test('caps priority fee at maxFeePerGas', () => {
+    expect(clampPriorityFeePerGas(arc, 50_000_000_000n, 20_000_000_000n)).toBe(20_000_000_000n)
+    expect(clampPriorityFeePerGas(arc, 1_000_000_000n, 20_000_000_000n)).toBe(1_000_000_000n)
+    expect(clampPriorityFeePerGas(arc, null, 500_000_000n)).toBe(500_000_000n)
+  })
+
   test('operator gas checks use native USDC wei', () => {
     const fee = clampMaxFeePerGas(arc, 20_000_000_000n)
     const gasLimit = 21_000n

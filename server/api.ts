@@ -84,12 +84,22 @@ function rateLimit(c: Context): void {
   }
 }
 
+function parseLimit(raw: string | undefined, fallback = 50): number {
+  const value = Number(raw ?? fallback)
+  if (!Number.isFinite(value)) return fallback
+  return Math.min(Math.max(Math.trunc(value), 1), 200)
+}
+
 function serializeVerification(result: Awaited<ReturnType<typeof verifyPaymentQuery>>) {
+  const payment = result.payment ? serializePayment(result.payment) : null
   return {
     query: result.query,
     match: result.match,
     verified: result.verified,
     invoice: result.invoice ? serializeInvoice(result.invoice) : null,
+    payment,
+    payment_status: payment?.status ?? null,
+    payment_amount: payment?.amount ?? null,
     payments: result.payments.map(serializePayment),
   }
 }
@@ -249,7 +259,7 @@ export function buildApi(): Hono {
 
   app.get('/v1/admin/webhooks/deliveries', async (c) => {
     requireAdmin(c)
-    const limit = Math.min(Math.max(Number(c.req.query('limit') ?? 50), 1), 200)
+    const limit = parseLimit(c.req.query('limit'))
     return c.json({ data: await listDeliveries(limit) })
   })
 
@@ -399,7 +409,7 @@ export function buildApi(): Hono {
 
   app.get('/v1/webhooks/deliveries', async (c) => {
     await requireKey(c, ['secret'])
-    const limit = Math.min(Math.max(Number(c.req.query('limit') ?? 50), 1), 200)
+    const limit = parseLimit(c.req.query('limit'))
     return c.json({ data: await listDeliveries(limit) })
   })
 

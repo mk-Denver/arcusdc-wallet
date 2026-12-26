@@ -25,6 +25,7 @@ describe('chain registry', () => {
     expect(chain.nativeGas.sharedWithPaymentToken).toBe(true)
     expect(chain.nativeGas.decimals).toBe(18)
     expect(chain.nativeGas.minFeePerGasWei).toBe(20_000_000_000n)
+    expect(chain.nativeTransferEmitter).toBe('0xffffFFFfFFffffffffffffffFfFFFfffFFFfFFfE')
     expect(chainsForNetwork('testnet')).toHaveLength(1)
   })
 

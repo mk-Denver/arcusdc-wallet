@@ -32,6 +32,8 @@ export interface GatewayConfig {
   hub: ChainConfig
   confirmations: number
   pollIntervalMs: number
+  /** Keep scanning recently expired/cancelled invoices so CONFIRMATIONS lag cannot drop deposits. */
+  paymentGraceSeconds: number
   invoiceTtlSeconds: number
   minAmountMicro: number
   maxAmountMicro: number
@@ -158,6 +160,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
     hub,
     confirmations: num(env, 'CONFIRMATIONS', network === 'mainnet' ? 12 : 2),
     pollIntervalMs: num(env, 'WATCH_POLL_MS', 8_000),
+    paymentGraceSeconds: num(env, 'PAYMENT_GRACE_SECONDS', 3_600),
     invoiceTtlSeconds: num(env, 'INVOICE_TTL_SECONDS', 3_600),
     minAmountMicro: num(env, 'MIN_AMOUNT_MICRO', 10_000),
     maxAmountMicro: num(env, 'MAX_AMOUNT_MICRO', 1_000_000_000_000),

@@ -27,6 +27,7 @@ import {
   clampPriorityFeePerGas,
   formatNativeGas,
   hasNativeGasFor,
+  nativeWeiToPaymentMicro,
 } from './gas'
 
 export function rpcUrl(chain: ChainConfig): string {
@@ -104,9 +105,10 @@ export async function estimateFees(chain: ChainConfig): Promise<FeeParams> {
   const client = getPublicClient(chain)
   const fees = await client.estimateFeesPerGas()
   const suggested = fees.maxFeePerGas ?? (await client.getGasPrice())
+  const maxFeePerGas = clampMaxFeePerGas(chain, suggested)
   return {
-    maxFeePerGas: clampMaxFeePerGas(chain, suggested),
-    maxPriorityFeePerGas: clampPriorityFeePerGas(chain, fees.maxPriorityFeePerGas),
+    maxFeePerGas,
+    maxPriorityFeePerGas: clampPriorityFeePerGas(chain, fees.maxPriorityFeePerGas, maxFeePerGas),
   }
 }
 
@@ -140,22 +142,25 @@ export async function assertOperatorGas(chain: ChainConfig, gasLimit: bigint): P
   return fees
 }
 
-/** Scan USDC Transfer logs to any of `addresses` in [fromBlock, toBlock]. */
-export async function scanIncomingTransfers(
-  chain: ChainConfig,
-  addresses: Address[],
-  fromBlock: bigint,
-  toBlock: bigint,
-): Promise<IncomingTransfer[]> {
-  if (addresses.length === 0 || toBlock < fromBlock) return []
-  const client = getPublicClient(chain)
-  const logs = await client.getLogs({
-    address: chain.usdc,
-    event: TRANSFER_EVENT,
-    args: { to: addresses },
-    fromBlock,
-    toBlock,
-  })
+export interface RawTransferLog {
+  txHash: Hex
+  logIndex: number
+  blockNumber: bigint
+  from: Address
+  to: Address
+  value: bigint
+  source: 'erc20' | 'native'
+}
+
+function decodeTransferLogs(
+  logs: Array<{
+    args: { from?: Address; to?: Address; value?: bigint }
+    transactionHash: Hex | null
+    logIndex: number | null
+    blockNumber: bigint | null
+  }>,
+  source: 'erc20' | 'native',
+): RawTransferLog[] {
   return logs.flatMap((log) => {
     const { from, to, value } = log.args
     if (!from || !to || value === undefined || log.transactionHash === null || log.logIndex === null) return []
@@ -167,9 +172,93 @@ export async function scanIncomingTransfers(
         from,
         to,
         value,
+        source,
       },
     ]
   })
+}
+
+/**
+ * Merge ERC-20 (6-decimal) and native (18-decimal) Transfer logs.
+ * Native values are scaled with `nativeWeiToPaymentMicro`. If the same tx hash
+ * already has an ERC-20 payment to the same recipient, the native log is dropped
+ * so Arc's dual emitters cannot double-count one transfer.
+ */
+export function mergePaymentTransfers(chain: ChainConfig, erc20: RawTransferLog[], native: RawTransferLog[]): IncomingTransfer[] {
+  const merged: IncomingTransfer[] = []
+  const seen = new Set<string>()
+
+  for (const log of erc20) {
+    const key = `${log.txHash.toLowerCase()}:${log.to.toLowerCase()}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    merged.push({
+      txHash: log.txHash,
+      logIndex: log.logIndex,
+      blockNumber: log.blockNumber,
+      from: log.from,
+      to: log.to,
+      value: log.value,
+    })
+  }
+
+  for (const log of native) {
+    const key = `${log.txHash.toLowerCase()}:${log.to.toLowerCase()}`
+    if (seen.has(key)) continue
+    const micro = chain.nativeGas.sharedWithPaymentToken ? nativeWeiToPaymentMicro(chain, log.value) : log.value
+    if (micro <= 0n) continue
+    seen.add(key)
+    merged.push({
+      txHash: log.txHash,
+      logIndex: log.logIndex,
+      blockNumber: log.blockNumber,
+      from: log.from,
+      to: log.to,
+      value: micro,
+    })
+  }
+
+  return merged
+}
+
+async function scanTransferLogs(
+  chain: ChainConfig,
+  emitter: Address,
+  addresses: Address[],
+  fromBlock: bigint,
+  toBlock: bigint,
+  source: 'erc20' | 'native',
+): Promise<RawTransferLog[]> {
+  const client = getPublicClient(chain)
+  const logs = await client.getLogs({
+    address: emitter,
+    event: TRANSFER_EVENT,
+    args: { to: addresses },
+    fromBlock,
+    toBlock,
+  })
+  return decodeTransferLogs(logs, source)
+}
+
+/** Scan USDC Transfer logs to any of `addresses` in [fromBlock, toBlock]. */
+export async function scanIncomingTransfers(
+  chain: ChainConfig,
+  addresses: Address[],
+  fromBlock: bigint,
+  toBlock: bigint,
+): Promise<IncomingTransfer[]> {
+  if (addresses.length === 0 || toBlock < fromBlock) return []
+  const erc20 = await scanTransferLogs(chain, chain.usdc, addresses, fromBlock, toBlock, 'erc20')
+  const native = chain.nativeTransferEmitter
+    ? await scanTransferLogs(chain, chain.nativeTransferEmitter, addresses, fromBlock, toBlock, 'native')
+    : []
+  return mergePaymentTransfers(chain, erc20, native)
+}
+
+export function assertSuccessfulReceipt(receipt: { status: string }, label: string, hash: string): void {
+  if (receipt.status !== 'success') {
+    throw new Error(`${label} transaction ${hash} reverted`)
+  }
 }
 
 export async function headBlock(chain: ChainConfig): Promise<bigint> {
