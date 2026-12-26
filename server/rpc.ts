@@ -178,20 +178,23 @@ function decodeTransferLogs(
   })
 }
 
+function transferKey(txHash: string, to: string, amountMicro: bigint): string {
+  return `${txHash.toLowerCase()}:${to.toLowerCase()}:${amountMicro.toString()}`
+}
+
 /**
  * Merge ERC-20 (6-decimal) and native (18-decimal) Transfer logs.
- * Native values are scaled with `nativeWeiToPaymentMicro`. If the same tx hash
- * already has an ERC-20 payment to the same recipient, the native log is dropped
- * so Arc's dual emitters cannot double-count one transfer.
+ * Native values are scaled with `nativeWeiToPaymentMicro`. Cross-emitter logs
+ * are paired 1-to-1 by `(tx_hash, recipient, amountMicro)` so one movement is
+ * not double-counted, while distinct transfers in the same tx keep their logIndex.
  */
 export function mergePaymentTransfers(chain: ChainConfig, erc20: RawTransferLog[], native: RawTransferLog[]): IncomingTransfer[] {
   const merged: IncomingTransfer[] = []
-  const seen = new Set<string>()
+  const unmatchedErc20 = new Map<string, number>()
 
   for (const log of erc20) {
-    const key = `${log.txHash.toLowerCase()}:${log.to.toLowerCase()}`
-    if (seen.has(key)) continue
-    seen.add(key)
+    const key = transferKey(log.txHash, log.to, log.value)
+    unmatchedErc20.set(key, (unmatchedErc20.get(key) ?? 0) + 1)
     merged.push({
       txHash: log.txHash,
       logIndex: log.logIndex,
@@ -203,11 +206,14 @@ export function mergePaymentTransfers(chain: ChainConfig, erc20: RawTransferLog[
   }
 
   for (const log of native) {
-    const key = `${log.txHash.toLowerCase()}:${log.to.toLowerCase()}`
-    if (seen.has(key)) continue
     const micro = chain.nativeGas.sharedWithPaymentToken ? nativeWeiToPaymentMicro(chain, log.value) : log.value
     if (micro <= 0n) continue
-    seen.add(key)
+    const key = transferKey(log.txHash, log.to, micro)
+    const remaining = unmatchedErc20.get(key) ?? 0
+    if (remaining > 0) {
+      unmatchedErc20.set(key, remaining - 1)
+      continue
+    }
     merged.push({
       txHash: log.txHash,
       logIndex: log.logIndex,

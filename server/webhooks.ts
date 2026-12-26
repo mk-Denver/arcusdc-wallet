@@ -130,16 +130,21 @@ export async function listDeliveries(limit = 50) {
  * Record an event and enqueue one delivery per enabled endpoint.
  * Returns the event id (or null when no endpoints exist).
  */
-export async function emitEvent(type: string, objectId: string | null, data: Record<string, unknown>): Promise<string> {
+export async function emitEvent(
+  type: string,
+  objectId: string | null,
+  data: Record<string, unknown>,
+  db: typeof sql = sql,
+): Promise<string> {
   const eventId = newEventId()
   const createdAt = new Date().toISOString()
   const payload = { id: eventId, type, object: objectId, created_at: createdAt, data }
 
-  await sql`insert into events (id, type, object_id, payload) values (${eventId}, ${type}, ${objectId}, ${JSON.stringify(payload)}::jsonb)`
+  await db`insert into events (id, type, object_id, payload) values (${eventId}, ${type}, ${objectId}, ${JSON.stringify(payload)}::jsonb)`
 
-  const endpoints = await sql`select id from webhook_endpoints where enabled = true`
+  const endpoints = await db`select id from webhook_endpoints where enabled = true`
   for (const endpoint of endpoints) {
-    await sql`
+    await db`
       insert into webhook_deliveries (id, endpoint_id, event_id, event_type, payload, status, attempts, next_attempt_at)
       values (${newId('whd')}, ${endpoint.id}, ${eventId}, ${type}, ${JSON.stringify(payload)}::jsonb, 'pending', 0, now())
     `

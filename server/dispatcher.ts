@@ -144,11 +144,11 @@ async function settleSameChain(sweep: SweepRow, txHashes: string[]): Promise<voi
     maxFeePerGas: sweepFees.maxFeePerGas,
     maxPriorityFeePerGas: sweepFees.maxPriorityFeePerGas,
   })
-  const sweepReceipt = await pub.waitForTransactionReceipt({ hash: sweepHash })
   txHashes.push(sweepHash)
+  await setSweepStatus(sweep.id, 'submitted', txHashes)
+  const sweepReceipt = await pub.waitForTransactionReceipt({ hash: sweepHash })
   assertSuccessfulReceipt(sweepReceipt, 'sweep', sweepHash)
 
-  await setSweepStatus(sweep.id, 'submitted', txHashes)
   await emitEvent('sweep.submitted', sweep.id, {
     invoice_id: sweep.invoice_id,
     source_chain_id: sweep.source_chain_id,
@@ -176,8 +176,9 @@ async function settleSameChain(sweep: SweepRow, txHashes: string[]): Promise<voi
     maxFeePerGas: payoutFees.maxFeePerGas,
     maxPriorityFeePerGas: payoutFees.maxPriorityFeePerGas,
   })
-  const payoutReceipt = await pub.waitForTransactionReceipt({ hash: payoutHash })
   txHashes.push(payoutHash)
+  await setSweepStatus(sweep.id, 'submitted', txHashes)
+  const payoutReceipt = await pub.waitForTransactionReceipt({ hash: payoutHash })
   assertSuccessfulReceipt(payoutReceipt, 'payout', payoutHash)
   await completeSweep(sweep, txHashes, false)
 }
@@ -193,14 +194,32 @@ async function runLiveSweep(sweep: SweepRow, txHashes: string[]): Promise<void> 
   await settleSameChain(sweep, txHashes)
 }
 
+export async function holdLegacySweeps(): Promise<number> {
+  const activeIds = config.chains.map((chain) => chain.chainId)
+  if (activeIds.length === 0) return 0
+  const rows = await sql`
+    update sweeps
+    set status = 'legacy_hold',
+        error = 'held: unsupported or removed chain',
+        updated_at = now()
+    where status in ('pending', 'processing')
+      and source_chain_id not in ${sql(activeIds)}
+    returning id, source_chain_id
+  `
+  for (const row of rows) {
+    console.warn(`[dispatcher] holding legacy sweep ${row.id} for unsupported chain ${row.source_chain_id}`)
+  }
+  return rows.length
+}
+
 async function skipUnsupportedSweep(sweep: SweepRow): Promise<boolean> {
   if (sweepChainSupported(sweep.source_chain_id)) return false
   console.warn(
-    `[dispatcher] skipping sweep ${sweep.id}: chain ${sweep.source_chain_id} is unknown or no longer active`,
+    `[dispatcher] holding sweep ${sweep.id}: chain ${sweep.source_chain_id} is unknown or no longer active`,
   )
   await sql`
     update sweeps
-    set status = 'pending', error = ${`skipped: unsupported chain ${sweep.source_chain_id}`}, updated_at = now()
+    set status = 'legacy_hold', error = ${`held: unsupported chain ${sweep.source_chain_id}`}, updated_at = now()
     where id = ${sweep.id}
   `
   return true
@@ -235,11 +254,16 @@ async function runSweep(sweep: SweepRow): Promise<void> {
 /** Process queued (pending) sweeps. Submitted sweeps await manual reconciliation. */
 export async function processPendingSweeps(limit = 5): Promise<void> {
   await sql`update sweeps set status = 'pending' where status = 'processing' and updated_at < now() - interval '15 minutes'`
+  await holdLegacySweeps()
+
+  const activeIds = config.chains.map((chain) => chain.chainId)
+  if (activeIds.length === 0) return
 
   const rows = await sql`
     with claimed as (
       select id from sweeps
       where status = 'pending'
+        and source_chain_id in ${sql(activeIds)}
       order by created_at
       limit ${limit}
       for update skip locked

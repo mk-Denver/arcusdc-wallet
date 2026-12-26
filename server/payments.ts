@@ -32,26 +32,23 @@ async function findExistingPayment(db: SqlClient, input: RecordPaymentInput): Pr
   const logIndex = input.logIndex ?? 0
   const byLog = await db`
     select * from payments
-    where chain_id = ${input.chainId} and tx_hash = ${input.txHash} and log_index = ${logIndex}
-    limit 1
-  `
-  if (byLog[0]) return byLog[0] as PaymentRow
-
-  // Same tx + invoice is the native/ERC-20 dual-log case on Arc.
-  const byTx = await db`
-    select * from payments
     where chain_id = ${input.chainId}
       and lower(tx_hash) = ${input.txHash.toLowerCase()}
-      and invoice_id = ${input.invoiceId}
+      and log_index = ${logIndex}
     limit 1
   `
-  return (byTx[0] as PaymentRow | undefined) ?? null
+  return (byLog[0] as PaymentRow | undefined) ?? null
+}
+
+async function invoiceStatus(db: SqlClient, invoiceId: string): Promise<string | null> {
+  const rows = await db`select status from invoices where id = ${invoiceId} limit 1`
+  return (rows[0]?.status as string | undefined) ?? null
 }
 
 /** Insert a detected payment (deduped by chain + tx + log, and by tx + invoice). */
 export async function recordPayment(input: RecordPaymentInput, db: SqlClient = sql): Promise<PaymentRow | null> {
   const existing = await findExistingPayment(db, input)
-  if (existing) return existing.status === 'detected' ? existing : null
+  if (existing) return existing.status === 'detected' || existing.status === 'unmatched' ? existing : null
 
   const rows = await db`
     insert into payments (id, invoice_id, chain_id, asset, amount_micro, tx_hash, log_index, block_number, from_address, status)
@@ -85,7 +82,41 @@ export interface ConfirmPaymentResult {
   invoice: InvoiceRow
 }
 
+export async function recordUnmatchedPayment(input: RecordPaymentInput): Promise<PaymentRow | null> {
+  const existing = await findExistingPayment(sql, input)
+  if (existing) return existing
+
+  const rows = await sql`
+    insert into payments (id, invoice_id, chain_id, asset, amount_micro, tx_hash, log_index, block_number, from_address, status)
+    values (
+      ${newId('pay')}, ${input.invoiceId}, ${input.chainId}, 'USDC', ${input.amountMicro.toString()},
+      ${input.txHash}, ${input.logIndex ?? 0}, ${input.blockNumber === undefined || input.blockNumber === null ? null : input.blockNumber.toString()},
+      ${input.fromAddress ?? null}, 'unmatched'
+    )
+    on conflict (chain_id, tx_hash, log_index) do nothing
+    returning *
+  `
+  const row = (rows[0] as PaymentRow | undefined) ?? (await findExistingPayment(sql, input))
+  if (!row) return null
+  await emitEvent('payment.unmatched', row.id, {
+    invoice_id: input.invoiceId,
+    ...chainLabel(input.chainId),
+    amount: input.amountMicro.toString(),
+    tx_hash: input.txHash,
+    reason: 'cancelled_invoice',
+  })
+  return row
+}
+
 async function confirmPaymentInTx(db: SqlClient, paymentId: string): Promise<ConfirmPaymentResult | null> {
+  const current = await db`select * from payments where id = ${paymentId} limit 1`
+  const pending = current[0] as PaymentRow | undefined
+  if (!pending) return null
+  if ((await invoiceStatus(db, pending.invoice_id)) === 'cancelled') {
+    await db`update payments set status = 'unmatched' where id = ${paymentId} and status in ('detected', 'unmatched')`
+    return null
+  }
+
   const rows = await db`
     update payments
     set status = 'confirmed', confirmations = ${config.confirmations}, confirmed_at = now()
@@ -138,6 +169,11 @@ export async function confirmPayment(paymentId: string): Promise<ConfirmPaymentR
  * left in `detected`, so a crashed watcher retry cannot skip confirmation.
  */
 export async function ingestPayment(input: RecordPaymentInput): Promise<ConfirmPaymentResult | null> {
+  if ((await invoiceStatus(sql, input.invoiceId)) === 'cancelled') {
+    await recordUnmatchedPayment(input)
+    return null
+  }
+
   const outcome = await sql.begin(async (tx) => {
     const db = tx as SqlClient
     const before = await findExistingPayment(db, input)
@@ -196,8 +232,8 @@ export async function findPaymentsByTxHash(txHash: string): Promise<PaymentRow[]
   return rows as PaymentRow[]
 }
 
-export async function unsweptPaymentTotal(invoiceId: string): Promise<bigint> {
-  const rows = await sql`
+export async function unsweptPaymentTotal(invoiceId: string, db: SqlClient = sql): Promise<bigint> {
+  const rows = await db`
     select coalesce(sum(amount_micro), 0)::text as total
     from payments
     where invoice_id = ${invoiceId} and status in ('detected', 'confirmed', 'sweep_failed')
@@ -205,10 +241,73 @@ export async function unsweptPaymentTotal(invoiceId: string): Promise<bigint> {
   return toMicro(rows[0]?.total ?? '0')
 }
 
+export async function hasInFlightSweep(invoiceId: string, db: SqlClient = sql): Promise<boolean> {
+  const rows = await db`
+    select id from sweeps
+    where invoice_id = ${invoiceId} and status in ('pending', 'processing', 'submitted')
+    limit 1
+  `
+  return rows.length > 0
+}
+
+/**
+ * Credit a missed deposit discovered via balanceOf. Re-checks unswept total and
+ * in-flight sweeps under a row lock so a concurrent sweep cannot double-credit.
+ */
+export async function creditBalanceFallback(input: {
+  invoiceId: string
+  chainId: number
+  balanceMicro: bigint
+  blockNumber: bigint
+  observationId: string
+}): Promise<ConfirmPaymentResult | null> {
+  return sql.begin(async (tx) => {
+    const db = tx as SqlClient
+    await db`select id from invoices where id = ${input.invoiceId} for update`
+    if (await hasInFlightSweep(input.invoiceId, db)) return null
+    const unswept = await unsweptPaymentTotal(input.invoiceId, db)
+    if (input.balanceMicro <= unswept) return null
+    const missing = input.balanceMicro - unswept
+    const paymentInput: RecordPaymentInput = {
+      invoiceId: input.invoiceId,
+      chainId: input.chainId,
+      amountMicro: missing,
+      txHash: `recon_${input.invoiceId}_${input.blockNumber.toString()}_${input.observationId}`,
+      logIndex: 0,
+      blockNumber: input.blockNumber,
+      fromAddress: null,
+    }
+    const payment = await recordPayment(paymentInput, db)
+    if (!payment) return null
+    const result = await confirmPaymentInTx(db, payment.id)
+    return result ? { created: !payment || payment.status === 'detected', result, payment } : null
+  }).then(async (outcome) => {
+    if (!outcome) return null
+    if (outcome.created) {
+      await emitEvent('payment.detected', outcome.payment.id, {
+        invoice_id: input.invoiceId,
+        ...chainLabel(input.chainId),
+        amount: outcome.payment.amount_micro.toString(),
+        tx_hash: outcome.payment.tx_hash,
+      })
+    }
+    await emitEvent('payment.confirmed', outcome.result.payment.id, {
+      invoice_id: outcome.result.payment.invoice_id,
+      ...chainLabel(outcome.result.payment.chain_id),
+      amount: outcome.result.payment.amount_micro.toString(),
+      tx_hash: outcome.result.payment.tx_hash,
+      invoice_status: outcome.result.invoice.status,
+    })
+    return outcome.result
+  })
+}
+
 export interface PaymentVerification {
   query: string
   match: 'invoice' | 'tx_hash' | null
   verified: boolean
+  payment_confirmed: boolean
+  invoice_paid: boolean
   invoice: InvoiceRow | null
   payments: PaymentRow[]
   payment: PaymentRow | null
@@ -218,22 +317,40 @@ function paymentSettled(payment: PaymentRow | null): boolean {
   return payment?.status === 'confirmed' || payment?.status === 'swept'
 }
 
+function invoicePaid(invoice: InvoiceRow | null): boolean {
+  return invoice?.status === 'paid' || invoice?.status === 'overpaid'
+}
+
 /**
  * Look up an invoice by id or a payment by tx hash.
- * Tx-hash verification requires the matched payment itself to be confirmed or swept.
+ * `verified` means the invoice is paid/overpaid and, for tx-hash lookups, that
+ * the matched payment itself is confirmed or swept.
  */
 export async function verifyPaymentQuery(query: string): Promise<PaymentVerification> {
   const q = query.trim()
-  if (!q) return { query: q, match: null, verified: false, invoice: null, payments: [], payment: null }
+  const empty = {
+    query: q,
+    match: null,
+    verified: false,
+    payment_confirmed: false,
+    invoice_paid: false,
+    invoice: null,
+    payments: [],
+    payment: null,
+  }
+  if (!q) return empty
 
   if (q.startsWith('inv_')) {
     const rows = await sql`select * from invoices where id = ${q} limit 1`
     const invoice = (rows[0] as InvoiceRow | undefined) ?? null
     const payments = invoice ? await listPaymentsForInvoice(invoice.id) : []
+    const paid = invoicePaid(invoice)
     return {
       query: q,
       match: invoice ? 'invoice' : null,
-      verified: invoice?.status === 'paid' || invoice?.status === 'overpaid',
+      verified: paid,
+      payment_confirmed: payments.some((payment) => paymentSettled(payment)),
+      invoice_paid: paid,
       invoice,
       payments,
       payment: payments[0] ?? null,
@@ -242,17 +359,36 @@ export async function verifyPaymentQuery(query: string): Promise<PaymentVerifica
 
   const payments = await findPaymentsByTxHash(q)
   const first = payments[0] ?? null
-  if (!first) return { query: q, match: null, verified: false, invoice: null, payments: [], payment: null }
+  if (!first) return empty
   const invoiceRows = await sql`select * from invoices where id = ${first.invoice_id} limit 1`
   const invoice = (invoiceRows[0] as InvoiceRow | undefined) ?? null
+  const confirmed = paymentSettled(first)
+  const paid = invoicePaid(invoice)
   return {
     query: q,
     match: 'tx_hash',
-    verified: paymentSettled(first),
+    verified: confirmed && paid,
+    payment_confirmed: confirmed,
+    invoice_paid: paid,
     invoice,
     payments,
     payment: first,
   }
+}
+
+/** Confirm detected payments whose block is at or below the finalized head. */
+export async function recoverDetectedPayments(finalizedByChain: Record<number, bigint>): Promise<number> {
+  const rows = await sql`select * from payments where status = 'detected'`
+  let recovered = 0
+  for (const row of rows as PaymentRow[]) {
+    const finalized = finalizedByChain[row.chain_id]
+    if (finalized === undefined) continue
+    const block = row.block_number === null || row.block_number === undefined ? 0n : BigInt(String(row.block_number))
+    if (row.block_number !== null && row.block_number !== undefined && block > finalized) continue
+    const result = await confirmPayment(row.id)
+    if (result) recovered += 1
+  }
+  return recovered
 }
 
 export async function totalConfirmed(invoiceId: string): Promise<bigint> {

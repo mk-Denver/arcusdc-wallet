@@ -8,13 +8,23 @@ import { hashToken } from '../server/keys'
 import { resolveChain } from '../server/chains'
 import { mergePaymentTransfers, assertSuccessfulReceipt, type RawTransferLog } from '../server/rpc'
 import { createInvoice, expireDueInvoices, mustGetInvoice } from '../server/invoices'
-import { ingestPayment, recordPayment, verifyPaymentQuery, simulatePayment } from '../server/payments'
+import {
+  ingestPayment,
+  recordPayment,
+  verifyPaymentQuery,
+  simulatePayment,
+  creditBalanceFallback,
+  recoverDetectedPayments,
+} from '../server/payments'
 import { processPendingSweeps, sweepChainSupported } from '../server/dispatcher'
-import { loadWatchInvoices } from '../server/watcher'
+import { loadWatchInvoices, tick } from '../server/watcher'
 import { withGasMargin } from '../server/gas'
 import { config } from '../server/config'
 import { buildApi } from '../server/api'
 import { newId } from '../server/ids'
+import { cancelInvoice, recomputeInvoice } from '../server/invoices'
+import { emitEvent } from '../server/webhooks'
+import { toMicro } from '../server/money'
 
 const SECRET = 'sk_test_review_findings'
 const arc = resolveChain('arc', 'testnet')
@@ -154,7 +164,9 @@ describe('/v1/verify tx-hash semantics', () => {
     expect(paid?.invoice.status).toBe('open')
     const result = await verifyPaymentQuery(paid!.payment.tx_hash ?? '')
     expect(result.match).toBe('tx_hash')
-    expect(result.verified).toBe(true)
+    expect(result.verified).toBe(false)
+    expect(result.payment_confirmed).toBe(true)
+    expect(result.invoice_paid).toBe(false)
     expect(result.payment?.status).toBe('confirmed')
     expect(result.invoice?.status).toBe('open')
 
@@ -163,8 +175,16 @@ describe('/v1/verify tx-hash semantics', () => {
       headers: { authorization: `Bearer ${SECRET}` },
     })
     expect(res.status).toBe(200)
-    const body = (await res.json()) as { verified: boolean; payment_status: string; payment_amount: string }
-    expect(body.verified).toBe(true)
+    const body = (await res.json()) as {
+      verified: boolean
+      payment_confirmed: boolean
+      invoice_paid: boolean
+      payment_status: string
+      payment_amount: string
+    }
+    expect(body.verified).toBe(false)
+    expect(body.payment_confirmed).toBe(true)
+    expect(body.invoice_paid).toBe(false)
     expect(body.payment_status).toBe('confirmed')
     expect(body.payment_amount).toBe('4')
   })
@@ -189,8 +209,8 @@ describe('legacy-chain sweep skipping', () => {
 
     await processPendingSweeps(20)
     const sweeps = await sql`select status, error from sweeps where id = ${sweepId}`
-    expect(sweeps[0]?.status).toBe('pending')
-    expect(String(sweeps[0]?.error ?? '')).toContain('unsupported chain 8453')
+    expect(sweeps[0]?.status).toBe('legacy_hold')
+    expect(String(sweeps[0]?.error ?? '')).toContain('unsupported')
     const payments = await sql`select status from payments where id = ${paymentId}`
     expect(payments[0]?.status).toBe('confirmed')
   })
@@ -209,5 +229,183 @@ describe('NaN delivery limits and gas margin', () => {
 
   test('adds a safety margin to estimated gas', () => {
     expect(withGasMargin(100_000n)).toBe(120_000n)
+  })
+})
+
+describe('round 2 review regressions', () => {
+  test('H1: five or more legacy sweeps do not starve an Arc sweep', async () => {
+    for (let i = 0; i < 6; i += 1) {
+      const { invoice } = await createInvoice({ amount: '1.00' })
+      const paymentId = newId('pay')
+      await sql`
+        insert into payments (id, invoice_id, chain_id, asset, amount_micro, tx_hash, log_index, status)
+        values (${paymentId}, ${invoice.id}, 8453, 'USDC', '1000000', ${`0xlegacystarve${i}${Date.now()}`}, 0, 'confirmed')
+      `
+      await sql`
+        insert into sweeps (id, invoice_id, source_chain_id, amount_micro, status, created_at)
+        values (${`swp_${paymentId}`}, ${invoice.id}, 8453, '1000000', 'pending', now() - interval '1 hour')
+      `
+    }
+
+    const { invoice } = await createInvoice({ amount: '2.00' })
+    const paid = await simulatePayment(invoice.id, config.hub.chainId, 2_000_000n)
+    expect(paid).not.toBeNull()
+    await processPendingSweeps(5)
+    const arcSweep = await sql`select status from sweeps where invoice_id = ${invoice.id}`
+    expect(arcSweep[0]?.status).toBe('completed')
+    const held = await sql`select count(*)::int as n from sweeps where status = 'legacy_hold' and source_chain_id = 8453`
+    expect(Number(held[0]?.n ?? 0)).toBeGreaterThanOrEqual(6)
+  })
+
+  test('H2: same-balance fallback observations stay unique and in-flight sweeps do not double-credit', async () => {
+    const { invoice } = await createInvoice({ amount: '5.00' })
+    const first = await creditBalanceFallback({
+      invoiceId: invoice.id,
+      chainId: config.hub.chainId,
+      balanceMicro: 5_000_000n,
+      blockNumber: 100n,
+      observationId: 'obs_a',
+    })
+    expect(first?.payment.amount_micro.toString()).toBe('5000000')
+    await processPendingSweeps(5)
+    const swept = await sql`select status from payments where id = ${first!.payment.id}`
+    expect(swept[0]?.status).toBe('swept')
+
+    const second = await creditBalanceFallback({
+      invoiceId: invoice.id,
+      chainId: config.hub.chainId,
+      balanceMicro: 5_000_000n,
+      blockNumber: 200n,
+      observationId: 'obs_b',
+    })
+    expect(second?.payment.tx_hash).not.toBe(first?.payment.tx_hash)
+    expect(second?.payment.id).not.toBe(first?.payment.id)
+
+    const inflight = await createInvoice({ amount: '3.00' })
+    const confirmed = await simulatePayment(inflight.invoice.id, config.hub.chainId, 3_000_000n)
+    expect(confirmed).not.toBeNull()
+    const blocked = await creditBalanceFallback({
+      invoiceId: inflight.invoice.id,
+      chainId: config.hub.chainId,
+      balanceMicro: 3_000_000n,
+      blockNumber: 300n,
+      observationId: 'obs_c',
+    })
+    expect(blocked).toBeNull()
+    const payments = await sql`select id from payments where invoice_id = ${inflight.invoice.id}`
+    expect(payments).toHaveLength(1)
+  })
+
+  test('H3: late payment on a cancelled invoice stays unmatched and is not swept', async () => {
+    const { invoice } = await createInvoice({ amount: '4.00' })
+    await cancelInvoice(invoice.id)
+    const result = await ingestPayment({
+      invoiceId: invoice.id,
+      chainId: config.hub.chainId,
+      amountMicro: 4_000_000n,
+      txHash: `0xcancelled${Date.now()}`,
+      logIndex: 0,
+    })
+    expect(result).toBeNull()
+    const payments = await sql`select status from payments where invoice_id = ${invoice.id}`
+    expect(payments[0]?.status).toBe('unmatched')
+    const sweeps = await sql`select id from sweeps where invoice_id = ${invoice.id}`
+    expect(sweeps).toHaveLength(0)
+    const events = await sql`select type from events where type = 'payment.unmatched' and payload::text like ${'%' + invoice.id + '%'}`
+    expect(events.length).toBeGreaterThan(0)
+    expect((await mustGetInvoice(invoice.id)).status).toBe('cancelled')
+  })
+
+  test('M1: two ERC-20 transfers to the same deposit in one tx credit both amounts', async () => {
+    const merged = mergePaymentTransfers(
+      arc,
+      [
+        raw({ txHash: '0xmulti', value: 3_000_000n, source: 'erc20', logIndex: 1 }),
+        raw({ txHash: '0xmulti', value: 4_000_000n, source: 'erc20', logIndex: 2 }),
+      ],
+      [
+        raw({ txHash: '0xmulti', value: 3n * 10n ** 18n, source: 'native', logIndex: 3 }),
+        raw({ txHash: '0xmulti', value: 4n * 10n ** 18n, source: 'native', logIndex: 4 }),
+      ],
+    )
+    expect(merged).toHaveLength(2)
+    expect(merged.reduce((sum, row) => sum + row.value, 0n)).toBe(7_000_000n)
+
+    const { invoice } = await createInvoice({ amount: '7.00' })
+    await ingestPayment({
+      invoiceId: invoice.id,
+      chainId: config.hub.chainId,
+      amountMicro: 3_000_000n,
+      txHash: '0xmultiinvoice',
+      logIndex: 1,
+    })
+    const second = await ingestPayment({
+      invoiceId: invoice.id,
+      chainId: config.hub.chainId,
+      amountMicro: 4_000_000n,
+      txHash: '0xmultiinvoice',
+      logIndex: 2,
+    })
+    expect(second?.invoice.status).toBe('paid')
+    expect(toMicro(second!.invoice.amount_paid_micro)).toBe(7_000_000n)
+  })
+
+  test('M3: watcher tick recovers a stale detected payment', async () => {
+    const { invoice } = await createInvoice({ amount: '1.50' })
+    const inserted = await recordPayment({
+      invoiceId: invoice.id,
+      chainId: config.hub.chainId,
+      amountMicro: 1_500_000n,
+      txHash: `0xstale${Date.now()}`,
+      logIndex: 0,
+      blockNumber: 12n,
+    })
+    expect(inserted?.status).toBe('detected')
+    const recovered = await recoverDetectedPayments({ [config.hub.chainId]: 20n })
+    expect(recovered).toBeGreaterThan(0)
+    expect((await mustGetInvoice(invoice.id)).status).toBe('paid')
+
+    const again = await createInvoice({ amount: '1.25' })
+    await recordPayment({
+      invoiceId: again.invoice.id,
+      chainId: config.hub.chainId,
+      amountMicro: 1_250_000n,
+      txHash: `0xtick${Date.now()}`,
+      logIndex: 0,
+      blockNumber: 8n,
+    })
+    await tick()
+    expect((await mustGetInvoice(again.invoice.id)).status).toBe('paid')
+  })
+
+  test('tx-scoped emitEvent rolls back with the transaction', async () => {
+    const marker = `rollback-${Date.now()}`
+    try {
+      await sql.begin(async (tx) => {
+        await emitEvent('invoice.paid', marker, { marker }, tx as typeof sql)
+        throw new Error('force rollback')
+      })
+    } catch (error) {
+      expect(error instanceof Error && error.message === 'force rollback').toBe(true)
+    }
+    const rows = await sql`select id from events where object_id = ${marker}`
+    expect(rows).toHaveLength(0)
+
+    const { invoice } = await createInvoice({ amount: '1.00' })
+    await sql`
+      insert into payments (id, invoice_id, chain_id, asset, amount_micro, tx_hash, log_index, status)
+      values (${newId('pay')}, ${invoice.id}, ${config.hub.chainId}, 'USDC', '1000000', ${`0xevt${Date.now()}`}, 0, 'confirmed')
+    `
+    try {
+      await sql.begin(async (tx) => {
+        await recomputeInvoice(invoice.id, tx as typeof sql)
+        throw new Error('force rollback')
+      })
+    } catch {
+      /* expected */
+    }
+    const paidEvents = await sql`select id from events where object_id = ${invoice.id} and type = 'invoice.paid'`
+    expect(paidEvents).toHaveLength(0)
+    expect((await mustGetInvoice(invoice.id)).status).toBe('open')
   })
 })

@@ -1,7 +1,7 @@
 export type InvoiceStatus = 'open' | 'paid' | 'overpaid' | 'underpaid' | 'expired' | 'cancelled'
 /** Payment/sweep rows keep chain_id so another EVM chain can be added without a schema rewrite. */
-export type PaymentStatus = 'detected' | 'confirmed' | 'sweeping' | 'swept' | 'sweep_failed'
-export type SweepStatus = 'pending' | 'processing' | 'submitted' | 'completed' | 'failed'
+export type PaymentStatus = 'detected' | 'confirmed' | 'sweeping' | 'swept' | 'sweep_failed' | 'unmatched'
+export type SweepStatus = 'pending' | 'processing' | 'submitted' | 'completed' | 'failed' | 'legacy_hold'
 export type ApiKeyKind = 'secret' | 'publishable'
 
 export interface InvoiceRow {

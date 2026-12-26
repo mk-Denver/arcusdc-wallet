@@ -134,7 +134,7 @@ curl -s http://localhost:8787/v1/webhooks/endpoints \
 
 Events: `invoice.created`, `payment.detected`, `payment.confirmed`, `invoice.paid`,
 `invoice.overpaid`, `invoice.underpaid`, `invoice.expired`, `invoice.cancelled`,
-`sweep.submitted`, `sweep.completed`, `sweep.failed`, `sweep.reconciliation_required`.
+`payment.unmatched`, `sweep.submitted`, `sweep.completed`, `sweep.failed`, `sweep.reconciliation_required`.
 
 Payment payloads include `chain_id`, `chain`, and `chain_key` so consumers stay
 chain-aware if another network is registered later.

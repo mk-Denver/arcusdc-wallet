@@ -96,6 +96,8 @@ function serializeVerification(result: Awaited<ReturnType<typeof verifyPaymentQu
     query: result.query,
     match: result.match,
     verified: result.verified,
+    payment_confirmed: result.payment_confirmed,
+    invoice_paid: result.invoice_paid,
     invoice: result.invoice ? serializeInvoice(result.invoice) : null,
     payment,
     payment_status: payment?.status ?? null,

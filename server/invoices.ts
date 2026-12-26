@@ -224,7 +224,7 @@ export async function recomputeInvoice(invoiceId: string, db: SqlClient = sql): 
         status,
         amount: invoice.amount_micro.toString(),
         amount_paid: paid.toString(),
-      })
+      }, db)
     }
   }
   return updated

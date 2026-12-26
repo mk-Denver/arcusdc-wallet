@@ -359,8 +359,10 @@
       '  headers: { authorization: "Bearer " + process.env.SECRET_KEY },\n' +
       '});\n' +
       'const result = await res.json();\n' +
-      'if (result.verified) {\n' +
-      '  // invoice.status is paid or overpaid; fulfill the order\n' +
+      'if (result.verified && result.invoice_paid) {\n' +
+      '  // invoice is paid or overpaid; for tx_hash lookups the payment is also confirmed/swept\n' +
+      '} else if (result.payment_confirmed && !result.invoice_paid) {\n' +
+      '  // this transfer confirmed, but the invoice is only partially paid\n' +
       '}';
     el('snippetJsWebhook').textContent =
       'import { createHmac, timingSafeEqual } from "node:crypto";\n\n' +
@@ -636,7 +638,10 @@
         box.textContent = 'No invoice or payment matched that id or hash.';
       } else {
         var inv = result.invoice || {};
-        box.textContent = (result.verified ? 'Verified paid. ' : 'Not paid yet. ') +
+        var paidCopy = result.verified
+          ? 'Verified paid. '
+          : (result.payment_confirmed ? 'Payment confirmed, invoice not fully paid. ' : 'Not paid yet. ');
+        box.textContent = paidCopy +
           'Invoice ' + (inv.id || '—') + ' is ' + (inv.status || 'unknown') +
           ', amount ' + (inv.amount || '—') + ' USDC, paid ' + (inv.amount_paid || '0') +
           (inv.payment_tx_hash ? ', tx ' + inv.payment_tx_hash : '') + '.';
