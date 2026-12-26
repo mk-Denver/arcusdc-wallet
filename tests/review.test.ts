@@ -540,6 +540,72 @@ describe('round 2 fallback and recovery regressions', () => {
     expect(events).toHaveLength(1)
   })
 
+  test('Round 3 High: sweep after finalizedBlock does not double-credit an active invoice', async () => {
+    const { invoice } = await createInvoice({ amount: '4.00' })
+    const paid = await ingestPayment({
+      invoiceId: invoice.id,
+      chainId: config.hub.chainId,
+      amountMicro: 4_000_000n,
+      txHash: `0xsweepgap${Date.now()}`,
+      logIndex: 0,
+      blockNumber: 90n,
+    })
+    expect(paid?.invoice.status).toBe('paid')
+    await processPendingSweeps(5)
+
+    const finalizedBlock = 100n
+    const sweepBlock = 120n
+    await sql`update payments set status = 'swept', swept_block_number = ${sweepBlock.toString()} where invoice_id = ${invoice.id}`
+    await sql`update sweeps set status = 'completed', block_number = ${sweepBlock.toString()} where invoice_id = ${invoice.id}`
+
+    const credited = await creditBalanceFallback({
+      invoiceId: invoice.id,
+      chainId: config.hub.chainId,
+      blockNumber: finalizedBlock,
+      observationId: 'gap_active',
+      // At finalizedBlock the sweep has not landed yet, so the deposit is still on-chain.
+      readFinalizedBalance: async () => 4_000_000n,
+    })
+    expect(credited).toBeNull()
+    const payments = await sql`select status, amount_micro from payments where invoice_id = ${invoice.id}`
+    expect(payments).toHaveLength(1)
+    expect(payments[0]?.status).toBe('swept')
+    const sweeps = await sql`select id from sweeps where invoice_id = ${invoice.id}`
+    expect(sweeps).toHaveLength(1)
+    const after = await mustGetInvoice(invoice.id)
+    expect(after.status).toBe('paid')
+    expect(toMicro(after.amount_paid_micro)).toBe(4_000_000n)
+  })
+
+  test('Round 3 Medium: cancelled invoice does not record a false unmatched row after a later sweep', async () => {
+    const { invoice } = await createInvoice({ amount: '10.00' })
+    const partial = await ingestPayment({
+      invoiceId: invoice.id,
+      chainId: config.hub.chainId,
+      amountMicro: 3_000_000n,
+      txHash: `0xcancelgap${Date.now()}`,
+      logIndex: 0,
+      blockNumber: 90n,
+    })
+    expect(partial?.invoice.status).toBe('open')
+    await processPendingSweeps(5)
+    await cancelInvoice(invoice.id)
+
+    const finalizedBlock = 100n
+    const sweepBlock = 120n
+    await sql`update payments set status = 'swept', swept_block_number = ${sweepBlock.toString()} where invoice_id = ${invoice.id}`
+    await sql`update sweeps set status = 'completed', block_number = ${sweepBlock.toString()} where invoice_id = ${invoice.id}`
+
+    await reconcileInvoiceBalance(arc, { ...(await mustGetInvoice(invoice.id)), status: 'cancelled' }, finalizedBlock, async () => 3_000_000n)
+
+    const unmatched = await sql`select id from payments where invoice_id = ${invoice.id} and status = 'unmatched'`
+    expect(unmatched).toHaveLength(0)
+    const events = await sql`select id from events where type = 'payment.unmatched' and payload::text like ${'%' + invoice.id + '%'}`
+    expect(events).toHaveLength(0)
+    const payments = await sql`select id from payments where invoice_id = ${invoice.id}`
+    expect(payments).toHaveLength(1)
+  })
+
   test('Low: fallback created flag follows a real insert, not detected status', async () => {
     const { invoice } = await createInvoice({ amount: '1.00' })
     const first = await creditBalanceFallback({

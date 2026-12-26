@@ -257,6 +257,31 @@ export async function unsweptPaymentTotal(invoiceId: string, db: SqlClient = sql
   return toMicro(rows[0]?.total ?? '0')
 }
 
+/**
+ * Funds that were still at the deposit address at `finalizedBlock`.
+ * A payment swept after that height (or with an unknown sweep block) was still
+ * present when `balanceOf` was read at `finalizedBlock`.
+ */
+export async function accountedBalanceAt(
+  invoiceId: string,
+  finalizedBlock: bigint,
+  db: SqlClient = sql,
+): Promise<bigint> {
+  const rows = await db`
+    select coalesce(sum(amount_micro), 0)::text as total
+    from payments
+    where invoice_id = ${invoiceId}
+      and (
+        status in ('detected', 'confirmed', 'sweep_failed', 'unmatched')
+        or (
+          status = 'swept'
+          and (swept_block_number is null or swept_block_number > ${finalizedBlock.toString()})
+        )
+      )
+  `
+  return toMicro(rows[0]?.total ?? '0')
+}
+
 export async function hasInFlightSweep(invoiceId: string, db: SqlClient = sql): Promise<boolean> {
   const rows = await db`
     select id from sweeps
@@ -279,8 +304,9 @@ export type FinalizedBalanceReader = () => Promise<bigint | null>
 
 /**
  * Credit a missed deposit discovered via finalized balanceOf.
- * The invoice row is locked first; balance is read after the lock so a sweep
- * cannot complete between the balance read and the unswept-total check.
+ * The historical balance is read before the invoice lock; the lock then
+ * reconciles DB state, including swept payments whose sweep landed after
+ * `finalizedBlock`.
  */
 export async function creditBalanceFallback(input: {
   invoiceId: string
@@ -288,17 +314,17 @@ export async function creditBalanceFallback(input: {
   blockNumber: bigint
   observationId: string
   readFinalizedBalance: FinalizedBalanceReader
-  balanceMicro?: bigint
 }): Promise<ConfirmPaymentResult | null> {
+  const balance = await input.readFinalizedBalance()
+  if (balance === null) return null
+
   return sql.begin(async (tx) => {
     const db = tx as SqlClient
     await db`select id from invoices where id = ${input.invoiceId} for update`
     if (await hasInFlightSweep(input.invoiceId, db)) return null
-    const balance = input.balanceMicro ?? (await input.readFinalizedBalance())
-    if (balance === null) return null
-    const unswept = await unsweptPaymentTotal(input.invoiceId, db)
-    if (balance <= unswept) return null
-    const missing = balance - unswept
+    const accounted = await accountedBalanceAt(input.invoiceId, input.blockNumber, db)
+    if (balance <= accounted) return null
+    const missing = balance - accounted
     const paymentInput: RecordPaymentInput = {
       invoiceId: input.invoiceId,
       chainId: input.chainId,
@@ -341,12 +367,13 @@ export async function creditCancelledFallback(input: {
   observationId: string
   readFinalizedBalance: FinalizedBalanceReader
 }): Promise<PaymentRow | null> {
+  const balance = await input.readFinalizedBalance()
+  if (balance === null || balance <= 0n) return null
+
   return sql.begin(async (tx) => {
     const db = tx as SqlClient
     await db`select id from invoices where id = ${input.invoiceId} for update`
-    const balance = await input.readFinalizedBalance()
-    if (balance === null || balance <= 0n) return null
-    const accounted = (await unsweptPaymentTotal(input.invoiceId, db)) + (await unmatchedPaymentTotal(input.invoiceId, db))
+    const accounted = await accountedBalanceAt(input.invoiceId, input.blockNumber, db)
     const delta = balance - accounted
     if (delta <= 0n) return null
     return recordUnmatchedPayment({

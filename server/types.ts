@@ -42,6 +42,7 @@ export interface PaymentRow {
   confirmations: number
   detected_at: string | Date
   confirmed_at: string | Date | null
+  swept_block_number: string | number | bigint | null
 }
 
 export interface SweepRow {
@@ -52,6 +53,7 @@ export interface SweepRow {
   status: SweepStatus
   tx_hashes: string[]
   error: string | null
+  block_number: string | number | bigint | null
   created_at: string | Date
   updated_at: string | Date
 }

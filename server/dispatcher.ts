@@ -47,17 +47,25 @@ async function markPaymentsSwept(invoiceId: string, chainId: number, status: 'sw
   `
 }
 
-async function completeSweep(sweep: SweepRow, txHashes: string[], simulated: boolean): Promise<void> {
+async function completeSweep(
+  sweep: SweepRow,
+  txHashes: string[],
+  simulated: boolean,
+  sweepBlockNumber: bigint | null = null,
+): Promise<void> {
+  const blockValue = sweepBlockNumber === null ? null : sweepBlockNumber.toString()
   await sql.begin(async (tx) => {
     const db = tx as typeof sql
     await db`select id from invoices where id = ${sweep.invoice_id} for update`
     await db`
       update sweeps
-      set status = 'completed', tx_hashes = ${JSON.stringify(txHashes)}::jsonb, error = null, updated_at = now()
+      set status = 'completed', tx_hashes = ${JSON.stringify(txHashes)}::jsonb, error = null,
+          block_number = ${blockValue}, updated_at = now()
       where id = ${sweep.id}
     `
     await db`
-      update payments set status = 'swept'
+      update payments
+      set status = 'swept', swept_block_number = ${blockValue}
       where invoice_id = ${sweep.invoice_id} and chain_id = ${sweep.source_chain_id} and status = 'confirmed'
     `
   })
@@ -191,7 +199,7 @@ async function settleSameChain(sweep: SweepRow, txHashes: string[]): Promise<voi
   await setSweepStatus(sweep.id, 'submitted', txHashes)
   const payoutReceipt = await pub.waitForTransactionReceipt({ hash: payoutHash })
   assertSuccessfulReceipt(payoutReceipt, 'payout', payoutHash)
-  await completeSweep(sweep, txHashes, false)
+  await completeSweep(sweep, txHashes, false, sweepReceipt.blockNumber ?? null)
 }
 
 export function sweepChainSupported(chainId: number): boolean {
@@ -241,16 +249,7 @@ async function runSweep(sweep: SweepRow): Promise<void> {
 
   if (config.mode === 'simulate' || config.addressMode === 'demo') {
     const refs = [`sim:sweep:${sweep.id}`]
-    await setSweepStatus(sweep.id, 'completed', refs)
-    await markPaymentsSwept(sweep.invoice_id, sweep.source_chain_id, 'swept')
-    await emitEvent('sweep.completed', sweep.id, {
-      invoice_id: sweep.invoice_id,
-      source_chain_id: sweep.source_chain_id,
-      chain_id: sweep.source_chain_id,
-      amount: sweep.amount_micro.toString(),
-      tx_hashes: refs,
-      simulated: true,
-    })
+    await completeSweep(sweep, refs, true, null)
     return
   }
 

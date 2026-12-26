@@ -55,8 +55,10 @@ create table if not exists payments (
   confirmations integer not null default 0,
   detected_at timestamptz not null default now(),
   confirmed_at timestamptz,
+  swept_block_number bigint,
   unique (chain_id, tx_hash, log_index)
 );
+alter table payments add column if not exists swept_block_number bigint;
 create index if not exists payments_invoice_idx on payments (invoice_id);
 
 create table if not exists sweeps (
@@ -67,9 +69,11 @@ create table if not exists sweeps (
   status text not null default 'pending',
   tx_hashes jsonb not null default '[]'::jsonb,
   error text,
+  block_number bigint,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+alter table sweeps add column if not exists block_number bigint;
 
 create table if not exists webhook_endpoints (
   id text primary key,
