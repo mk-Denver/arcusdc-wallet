@@ -62,8 +62,8 @@ avoids double-counting.
 
 ```bash
 forge --version && cast --version && bun --version
-cd ../unistable && bun install          # OpenZeppelin + forge-std deps
-forge build                             # sanity: contracts compile
+bun install                             # OpenZeppelin for the vendored contracts
+bun run contracts:build                 # sanity: contracts compile
 ```
 
 ### Wallets and funds
@@ -92,7 +92,7 @@ The gateway reads `RPC_URL_<chainId>`, `RPC_URL_ARC`, or `RPC_URL` (see `server/
 
 ## 3. Deploy the contracts (Arc)
 
-Run from the upstream contracts project (`../unistable`), which holds
+Run from this repo's `contracts/` directory, which holds the vendored unistable sources:
 `DepositForwarder.sol`, `DepositForwarderFactory.sol`, `UniStableHub.sol`,
 `MockStableSwapAdapter.sol`.
 
@@ -133,7 +133,7 @@ The hub/adapter use `[]` on purpose; enable USDC afterwards.
 ### 3.3 Deploy — adapter, hub, factory — in order
 
 ```bash
-cd ../unistable
+cd contracts
 
 ADAPTER=$(forge create MockStableSwapAdapter \
   --rpc-url "$RPC" --private-key "$DEPLOYER_KEY" \
