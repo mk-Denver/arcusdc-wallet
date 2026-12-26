@@ -1,17 +1,17 @@
 # arcusdc-wallet
 
-A self-hosted **USDC payment gateway and hosted wallet on Arc**. Create invoices,
-accept USDC on the active Arc network, and validate payment from your own backend
-with signed webhooks or polling.
+A self-hosted **USDC wallet on Arc**, in the same spirit as a Blink Bitcoin wallet:
+open the app, see your balance, receive to your address, and send. You can also
+create an API key and plug this wallet into a website to accept payments and
+track each invoice until it is paid.
 
+- **Wallet home.** `/` shows USDC balance, a receive address + QR, a send form, and activity.
+- **Merchant API.** Generate secret/publishable keys, create invoices, host checkout, and
+  follow payment status with signed webhooks or polling.
 - **Arc pay-in.** Every invoice gets one deterministic deposit address on Arc.
   A background watcher detects the USDC transfer, waits for confirmations, and
   credits the invoice. Switch networks with `PAYMENTS_NETWORK=testnet|mainnet`.
-- **Invoices + checkout.** Create an invoice server-side, get a `client_secret` and a hosted
-  checkout URL. Works for web (redirect/iframe) and mobile (in-app browser + deep link).
-- **Payment validation.** HMAC-signed webhooks with retries and replay protection, plus a
-  status endpoint for polling.
-- **Self-hosted.** One `docker compose up`. Postgres for state, operator key in the environment,
+- **Self-hosted.** One `docker compose up`. Postgres for state, keys in the environment,
   no third-party custody.
 - **Switchable network and mode.** `PAYMENTS_NETWORK=testnet|mainnet` and `PAYMENTS_MODE=simulate|live`.
 
@@ -61,9 +61,15 @@ cp .env.example .env
 docker compose up --build
 ```
 
-Open `http://localhost:8787/settings`, log in with your admin password, and generate a
+Open `http://localhost:8787`, log in with your admin password, and use the wallet:
+balance, **Receive**, and **Send**. Open **Developers** or `/settings` to generate a
 **secret** key (server-side) and a **publishable** key (browser/mobile). Each key is shown in
 plaintext exactly once. Use the secret key in the curl examples below.
+
+In `PAYMENTS_MODE=simulate` the wallet keeps a local ledger so you can receive, send, and
+settle invoices without broadcasting. Live sends need `WALLET_PRIVATE_KEY` (or
+`OPERATOR_PRIVATE_KEY`) to control `ARC_TREASURY_ADDRESS`. On Arc, gas is USDC from that
+same balance.
 
 Prefer env bootstrap keys? Set `SECRET_KEY` / `PUBLISHABLE_KEY`; they are inserted on startup
 and also listed on the settings page.
@@ -77,9 +83,10 @@ bun run migrate
 bun run dev               # http://localhost:8787
 ```
 
-## Manage API keys (hosted wallet settings)
+## Wallet and API keys
 
-`/settings` is protected by `ADMIN_PASSWORD` (unset disables the page). The same UI is available at `/developers`.
+`/` is the wallet. `/settings` and `/developers` manage API keys and integrations.
+All three are protected by `ADMIN_PASSWORD` (unset locks the UI).
 
 - Create multiple labeled **secret** and **publishable** keys.
 - Keys are stored as SHA-256 hashes and shown in plaintext only once.
@@ -218,12 +225,17 @@ await WebBrowser.openBrowserAsync(checkout_url) // returns when the deep link fi
 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
-| GET | `/` | – | redirect to `/settings` |
+| GET | `/` | admin login | wallet home: balance, receive, send, activity |
+| GET | `/wallet` | admin login | same wallet home |
 | GET | `/health` | – | liveness |
 | GET | `/v1/config` | – | network, mode, active chains, settlement hub |
 | GET | `/checkout` | – | hosted page (reads `#token=`) |
-| GET | `/settings` | admin login | hosted wallet settings |
+| GET | `/settings` | admin login | API key management |
 | GET | `/developers` | admin login | developers / integrations view |
+| GET | `/v1/admin/wallet` | admin | balance, receive address, activity, invoices |
+| POST | `/v1/admin/wallet/send` | admin | send USDC from the wallet |
+| GET | `/v1/admin/wallet/quote` | admin | estimate send fee |
+| GET/POST | `/v1/admin/invoices` | admin | list or create payment requests |
 | GET | `/v1/admin/session` | cookie | admin enabled/authenticated state |
 | POST | `/v1/admin/login` | password | set admin session cookie |
 | POST | `/v1/admin/logout` | cookie | clear admin session |
@@ -301,9 +313,9 @@ Payments, sweeps, watcher cursors, and webhook payloads already store `chain_id`
 ## Layout
 
 ```
-server/  config, chains (registry), gas, addresses (CREATE2), db (Bun.SQL), invoices,
-         payments, watcher, dispatcher (sweep + payout), webhooks (outbox), api (Hono), index
-public/  checkout.html (hosted page), settings.html (API key management)
+server/  config, chains (registry), gas, addresses (CREATE2), db (Bun.SQL), wallet,
+         invoices, payments, watcher, dispatcher (sweep + payout), webhooks (outbox), api (Hono), index
+public/  wallet.html (balance / receive / send), checkout.html, settings.html
 sdk/     arcpay.js (server + browser client, webhook verifier)
 ```
 

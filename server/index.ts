@@ -19,9 +19,9 @@ console.log(
     `addressMode=${config.addressMode} chains=${config.chains.map((c) => `${c.key}:${c.chainId}`).join(',')}`,
 )
 if (config.adminPassword) {
-  console.log(`[arcpay] wallet settings: ${config.publicBaseUrl}/settings`)
+  console.log(`[arcpay] wallet: ${config.publicBaseUrl}/  settings: ${config.publicBaseUrl}/settings`)
 } else {
-  console.log('[arcpay] wallet settings disabled: set ADMIN_PASSWORD (8+ chars) and open /settings to create API keys')
+  console.log('[arcpay] wallet locked: set ADMIN_PASSWORD (8+ chars) and open / to unlock balance, receive, and send')
 }
 
 async function shutdown(): Promise<void> {

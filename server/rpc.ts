@@ -28,6 +28,7 @@ import {
   formatNativeGas,
   hasNativeGasFor,
   nativeWeiToPaymentMicro,
+  withGasMargin,
 } from './gas'
 
 export function rpcUrl(chain: ChainConfig): string {
@@ -66,6 +67,24 @@ export function getWalletClient(chain: ChainConfig) {
 export function operatorAddress(): Address {
   if (!config.operatorPrivateKey) throw new Error('OPERATOR_PRIVATE_KEY is not configured')
   return privateKeyToAccount(config.operatorPrivateKey as Hex).address
+}
+
+/** Key that can spend the wallet balance. Prefers WALLET_PRIVATE_KEY. */
+export function walletSigningKey(): Hex | undefined {
+  const key = config.walletPrivateKey ?? config.operatorPrivateKey
+  return key ? (key as Hex) : undefined
+}
+
+export function walletSignerAddress(): Address | undefined {
+  const key = walletSigningKey()
+  return key ? privateKeyToAccount(key).address : undefined
+}
+
+export function getWalletSignerClient(chain: ChainConfig) {
+  const key = walletSigningKey()
+  if (!key) throw new Error('WALLET_PRIVATE_KEY or OPERATOR_PRIVATE_KEY is not configured')
+  const account = privateKeyToAccount(key)
+  return createWalletClient({ account, chain: viemChain(chain), transport: http(rpcUrl(chain), { timeout: 30_000 }) })
 }
 
 export const TRANSFER_EVENT = parseAbiItem('event Transfer(address indexed from, address indexed to, uint256 value)')
@@ -286,6 +305,63 @@ export function assertSuccessfulReceipt(receipt: { status: string }, label: stri
   if (receipt.status !== 'success') {
     throw new Error(`${label} transaction ${hash} reverted`)
   }
+}
+
+export interface UsdcTransferQuote {
+  gasLimit: bigint
+  maxFeePerGas: bigint
+  maxPriorityFeePerGas: bigint
+  feeMicro: bigint
+}
+
+/** Estimate an ERC-20 USDC transfer from `from`, applying the chain fee floor. */
+export async function quoteUsdcTransfer(
+  chain: ChainConfig,
+  from: Address,
+  to: Address,
+  amountMicro: bigint,
+): Promise<UsdcTransferQuote> {
+  const pub = getPublicClient(chain)
+  const estimated = await pub.estimateContractGas({
+    account: from,
+    address: chain.usdc,
+    abi: erc20Abi,
+    functionName: 'transfer',
+    args: [to, amountMicro],
+  })
+  const gasLimit = withGasMargin(estimated)
+  const fees = await estimateFees(chain)
+  const feeWei = gasLimit * fees.maxFeePerGas
+  const feeMicro = chain.nativeGas.sharedWithPaymentToken ? nativeWeiToPaymentMicro(chain, feeWei) : 0n
+  return {
+    gasLimit,
+    maxFeePerGas: fees.maxFeePerGas,
+    maxPriorityFeePerGas: fees.maxPriorityFeePerGas,
+    feeMicro,
+  }
+}
+
+/**
+ * Broadcast an ERC-20 USDC transfer from the wallet signer.
+ * On Arc, gas is paid from the same USDC balance, so the signer must hold
+ * amount + fee. Returns the hash immediately after broadcast.
+ */
+export async function broadcastUsdcTransfer(
+  chain: ChainConfig,
+  to: Address,
+  amountMicro: bigint,
+  quote: UsdcTransferQuote,
+): Promise<Hex> {
+  const wallet = getWalletSignerClient(chain)
+  return wallet.writeContract({
+    address: chain.usdc,
+    abi: erc20Abi,
+    functionName: 'transfer',
+    args: [to, amountMicro],
+    gas: quote.gasLimit,
+    maxFeePerGas: quote.maxFeePerGas,
+    maxPriorityFeePerGas: quote.maxPriorityFeePerGas,
+  })
 }
 
 export async function headBlock(chain: ChainConfig): Promise<bigint> {

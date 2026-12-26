@@ -1,4 +1,5 @@
-import { describe, expect, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { config } from '../server/config'
 import { assertSafeWebhookUrl, isPrivateAddress, signPayload, verifySignature } from '../server/webhooks'
 
 const SECRET = 'whsec_test_secret'
@@ -33,6 +34,20 @@ describe('webhook signatures', () => {
 })
 
 describe('webhook SSRF guard', () => {
+  const previousAllowPrivate = process.env.WEBHOOK_ALLOW_PRIVATE
+  const previousConfigAllowPrivate = config.webhookAllowPrivate
+
+  beforeAll(() => {
+    process.env.WEBHOOK_ALLOW_PRIVATE = 'false'
+    config.webhookAllowPrivate = false
+  })
+
+  afterAll(() => {
+    config.webhookAllowPrivate = previousConfigAllowPrivate
+    if (previousAllowPrivate === undefined) delete process.env.WEBHOOK_ALLOW_PRIVATE
+    else process.env.WEBHOOK_ALLOW_PRIVATE = previousAllowPrivate
+  })
+
   test('classifies private, loopback and link-local addresses', () => {
     for (const ip of ['127.0.0.1', '10.1.2.3', '172.16.0.1', '192.168.1.1', '169.254.169.254', '100.64.0.1', '0.0.0.0', '::1', 'fd00::1', 'fe80::1']) {
       expect(isPrivateAddress(ip)).toBe(true)

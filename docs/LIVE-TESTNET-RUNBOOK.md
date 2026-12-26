@@ -18,7 +18,8 @@ run the read-only preflight, and verify a real USDC payment end to end.
 | Deposit detection | `POST /v1/dev/pay` | Watcher scans real USDC `Transfer` logs on Arc |
 | Deposit address | well-formed but undeployable (`address_mode=demo`) | real CREATE2 clone (`address_mode=factory`) |
 | Settlement | `sim:sweep:...` refs | `factory.sweep → hub.payout` to the treasury |
-| Signing | never | `OPERATOR_PRIVATE_KEY` signs every tx |
+| Signing | never | `OPERATOR_PRIVATE_KEY` signs settlement; wallet sends use `WALLET_PRIVATE_KEY` or the operator key |
+| Wallet UI | local ledger, simulate receive/send | on-chain treasury balance; send needs a key that controls the treasury |
 | `/v1/dev/pay` | enabled | `404` unless `ALLOW_DEMO_PAY=true` and `ALLOW_DEMO_PAY_IN_LIVE=true` |
 | Required env | none | factory, impl, hub, treasury, operator key, RPC |
 

@@ -134,3 +134,47 @@ create table if not exists events (
   created_at timestamptz not null default now()
 );
 create index if not exists events_object_idx on events (object_id);
+
+-- Self-hosted wallet account. One row: the owner's USDC wallet on the active chain.
+create table if not exists wallet_accounts (
+  id text primary key,
+  address text not null,
+  address_mode text not null default 'demo',
+  simulated_balance_micro bigint not null default 0,
+  ledger_ready boolean not null default false,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+alter table wallet_accounts add column if not exists ledger_ready boolean not null default false;
+
+create table if not exists wallet_transfers (
+  id text primary key,
+  chain_id integer not null,
+  direction text not null check (direction in ('in', 'out')),
+  kind text not null,
+  amount_micro bigint not null,
+  fee_micro bigint not null default 0,
+  counterparty text,
+  tx_hash text,
+  log_index integer,
+  block_number bigint,
+  status text not null default 'pending',
+  memo text,
+  invoice_id text,
+  error text,
+  created_at timestamptz not null default now(),
+  confirmed_at timestamptz
+);
+create index if not exists wallet_transfers_created_idx on wallet_transfers (created_at desc);
+create unique index if not exists wallet_transfers_chain_tx_idx
+  on wallet_transfers (chain_id, tx_hash, log_index)
+  where tx_hash is not null and log_index is not null;
+create unique index if not exists wallet_transfers_invoice_idx
+  on wallet_transfers (invoice_id)
+  where invoice_id is not null and kind = 'invoice';
+
+create table if not exists wallet_cursors (
+  chain_id integer primary key,
+  last_block bigint not null default 0,
+  updated_at timestamptz not null default now()
+);
