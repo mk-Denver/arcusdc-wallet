@@ -18,6 +18,7 @@ import { sql } from './db'
 import { expireDueInvoices } from './invoices'
 import { creditBalanceFallback, creditCancelledFallback, ingestPayment, recoverDetectedPayments, recordUnmatchedPayment } from './payments'
 import { processPendingSweeps } from './dispatcher'
+import { pollWalletDeposits } from './wallet'
 import { getUsdcBalanceAt, headBlock, scanIncomingTransfers } from './rpc'
 import { deliverDue } from './webhooks'
 import { newId } from './ids'
@@ -183,7 +184,10 @@ export async function tick(): Promise<void> {
   busy = true
   try {
     await recoverDetectedPayments(await finalizedHeads())
-    if (config.mode === 'live') await pollChains()
+    if (config.mode === 'live') {
+      await pollChains()
+      await pollWalletDeposits()
+    }
     await expireDueInvoices()
     await processPendingSweeps()
     await deliverDue()

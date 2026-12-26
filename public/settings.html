@@ -33,6 +33,7 @@
   .badge { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; text-transform: uppercase; letter-spacing: .06em; }
   .tabs { display: flex; gap: 8px; margin: 0 0 18px; }
   .tab { background: transparent; }
+  a.tab { color: #e8ecf5; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; font-size: 13px; }
   .tab.active { border-color: var(--accent); color: #fff; background: rgba(91,140,255,.12); }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 26px; box-shadow: 0 24px 60px rgba(0,0,0,.5); margin-bottom: 16px; }
   .card.narrow { max-width: 440px; margin: 8vh auto 0; }
@@ -123,7 +124,7 @@
 
   <section id="loginCard" class="card narrow" hidden>
     <h1>Wallet settings</h1>
-    <p class="muted">Enter the admin password to manage API keys and developer integrations.</p>
+    <p class="muted">Enter the admin password to manage API keys and developer integrations. The wallet home is at <a href="/" style="color:#9db8ff">/</a>.</p>
     <form id="loginForm">
       <label class="field">
         <span>Admin password</span>
@@ -140,6 +141,7 @@
 
   <section id="panel" hidden>
     <nav class="tabs" aria-label="Wallet sections">
+      <a class="tab" href="/" style="text-decoration:none;display:inline-flex;align-items:center">Wallet</a>
       <button id="tabKeys" class="tab active" type="button">API keys</button>
       <button id="tabDev" class="tab" type="button">Developers / Integrations</button>
     </nav>

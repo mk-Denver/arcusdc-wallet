@@ -27,12 +27,17 @@ beforeAll(async () => {
 })
 
 describe('developers / integrations endpoints', () => {
-  test('serves the wallet settings and developers pages', async () => {
+  test('serves the wallet home, settings, and developers pages', async () => {
     const app = buildApi()
+    const home = await app.request('/')
     const settings = await app.request('/settings')
     const developers = await app.request('/developers')
+    expect(home.status).toBe(200)
     expect(settings.status).toBe(200)
     expect(developers.status).toBe(200)
+    const walletHtml = await home.text()
+    expect(walletHtml).toContain('Receive')
+    expect(walletHtml).toContain('Send')
     const html = await developers.text()
     expect(html).toContain('Developers / Integrations')
     expect(html).toContain('/v1/verify')

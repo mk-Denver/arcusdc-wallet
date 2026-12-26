@@ -45,6 +45,8 @@ export interface GatewayConfig {
   treasury: `0x${string}` | undefined
   hubAddresses: Map<number, `0x${string}`>
   operatorPrivateKey: string | undefined
+  /** Optional key that controls the wallet/treasury. Falls back to OPERATOR_PRIVATE_KEY. */
+  walletPrivateKey: string | undefined
   bootstrapSecretKey: string | undefined
   bootstrapPublishableKey: string | undefined
   adminPassword: string | undefined
@@ -126,6 +128,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
   const publicBaseUrl = (str(env, 'PUBLIC_BASE_URL', `http://localhost:${port}`) ?? '').replace(/\/$/, '')
 
   const operatorPrivateKey = str(env, 'OPERATOR_PRIVATE_KEY')
+  const walletPrivateKey = str(env, 'WALLET_PRIVATE_KEY')
+  if (walletPrivateKey && !/^0x[0-9a-fA-F]{64}$/.test(walletPrivateKey)) {
+    throw new Error('WALLET_PRIVATE_KEY must be 0x followed by 64 hex characters')
+  }
   if (mode === 'live') {
     if (!operatorPrivateKey || !/^0x[0-9a-fA-F]{64}$/.test(operatorPrivateKey)) {
       throw new Error('PAYMENTS_MODE=live requires OPERATOR_PRIVATE_KEY (0x + 64 hex chars)')
@@ -172,6 +178,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
     treasury,
     hubAddresses,
     operatorPrivateKey,
+    walletPrivateKey,
     bootstrapSecretKey: str(env, 'SECRET_KEY'),
     bootstrapPublishableKey: str(env, 'PUBLISHABLE_KEY'),
     adminPassword,

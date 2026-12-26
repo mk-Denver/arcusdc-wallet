@@ -22,6 +22,14 @@ import { cancelInvoice, createInvoice, listInvoices, mustGetInvoice } from './in
 import { listPaymentsForInvoice, simulatePayment, verifyPaymentQuery } from './payments'
 import { createEndpoint, emitEvent, listDeliveries, listEndpoints, WebhookUrlError } from './webhooks'
 import { toMicro } from './money'
+import {
+  adminInvoiceDetail,
+  listWalletActivity,
+  quoteWalletSend,
+  sendWalletUsdc,
+  simulateWalletReceive,
+  walletOverview,
+} from './wallet'
 import type { InvoiceRow, TakeResponse } from './types'
 
 const rateBuckets = new Map<string, { count: number; resetAt: number }>()
@@ -174,7 +182,15 @@ export function buildApi(): Hono {
   app.get('/health', (c) => c.json({ ok: true, network: config.network, mode: config.mode, time: new Date().toISOString() }))
   app.get('/v1/config', (c) => c.json(clientConfig()))
 
-  app.get('/', (c) => c.redirect('/settings'))
+  app.get('/', async (c) => {
+    const html = await Bun.file(new URL('../public/wallet.html', import.meta.url)).text()
+    return c.html(html)
+  })
+
+  app.get('/wallet', async (c) => {
+    const html = await Bun.file(new URL('../public/wallet.html', import.meta.url)).text()
+    return c.html(html)
+  })
 
   app.get('/checkout', async (c) => {
     const html = await Bun.file(new URL('../public/checkout.html', import.meta.url)).text()
@@ -277,6 +293,71 @@ export function buildApi(): Hono {
     const query = (c.req.query('q') ?? c.req.query('invoice_id') ?? c.req.query('tx_hash') ?? '').trim()
     if (!query) throw badRequest('MISSING_QUERY', 'Provide q, invoice_id, or tx_hash')
     return c.json(serializeVerification(await verifyPaymentQuery(query)))
+  })
+
+  // ── Wallet (admin session) ────────────────────────────────────────────────
+  app.get('/v1/admin/wallet', async (c) => {
+    requireAdmin(c)
+    return c.json(await walletOverview())
+  })
+
+  app.get('/v1/admin/wallet/activity', async (c) => {
+    requireAdmin(c)
+    return c.json({ data: await listWalletActivity(parseLimit(c.req.query('limit'))) })
+  })
+
+  app.get('/v1/admin/wallet/quote', async (c) => {
+    requireAdmin(c)
+    return c.json(await quoteWalletSend(c.req.query('to'), c.req.query('amount')))
+  })
+
+  app.post('/v1/admin/wallet/send', async (c) => {
+    requireAdmin(c)
+    assertSameOrigin(c)
+    const body = await readJson(c)
+    const transfer = await sendWalletUsdc({ to: body.to, amount: body.amount, memo: body.memo })
+    return c.json({ transfer }, 201)
+  })
+
+  app.post('/v1/admin/wallet/simulate-receive', async (c) => {
+    requireAdmin(c)
+    assertSameOrigin(c)
+    if (!config.allowDemoPay) throw notFound('Demo payments are disabled')
+    const body = await readJson(c)
+    const transfer = await simulateWalletReceive(body.amount, body.memo)
+    return c.json({ transfer }, 201)
+  })
+
+  app.get('/v1/admin/invoices', async (c) => {
+    requireAdmin(c)
+    const status = c.req.query('status') ?? undefined
+    const invoices = await listInvoices(status, parseLimit(c.req.query('limit')))
+    return c.json({ data: invoices.map(serializeInvoice) })
+  })
+
+  app.post('/v1/admin/invoices', async (c) => {
+    requireAdmin(c)
+    assertSameOrigin(c)
+    const body = await readJson(c)
+    if (body.amount === undefined) throw badRequest('MISSING_AMOUNT', 'amount is required')
+    const { invoice, token } = await createInvoice({
+      amount: String(body.amount),
+      description: optString(body.description, 'description', 500),
+      externalId: optString(body.external_id, 'external_id', 200),
+    })
+    return c.json(
+      {
+        invoice: serializeInvoice(invoice),
+        client_secret: token,
+        checkout_url: `${config.publicBaseUrl}/checkout#token=${token}`,
+      },
+      201,
+    )
+  })
+
+  app.get('/v1/admin/invoices/:id', async (c) => {
+    requireAdmin(c)
+    return c.json(await adminInvoiceDetail(c.req.param('id')))
   })
 
   // ── Invoices (secret key) ─────────────────────────────────────────────────

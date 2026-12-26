@@ -19,6 +19,7 @@ import { getChainById } from './chains'
 import { sql } from './db'
 import { emitEvent } from './webhooks'
 import { mustGetInvoice } from './invoices'
+import { creditWalletFromSweep } from './wallet'
 import { toMicro } from './money'
 import {
   assertOperatorGas,
@@ -77,6 +78,13 @@ async function completeSweep(
     tx_hashes: txHashes,
     simulated,
   })
+  try {
+    await creditWalletFromSweep(sweep, simulated)
+  } catch (error) {
+    console.warn(
+      `[dispatcher] wallet credit failed for sweep ${sweep.id}: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
 }
 
 async function failSweep(sweep: SweepRow, error: unknown, txHashes: string[]): Promise<void> {
