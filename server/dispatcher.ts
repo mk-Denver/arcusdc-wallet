@@ -48,8 +48,19 @@ async function markPaymentsSwept(invoiceId: string, chainId: number, status: 'sw
 }
 
 async function completeSweep(sweep: SweepRow, txHashes: string[], simulated: boolean): Promise<void> {
-  await setSweepStatus(sweep.id, 'completed', txHashes)
-  await markPaymentsSwept(sweep.invoice_id, sweep.source_chain_id, 'swept')
+  await sql.begin(async (tx) => {
+    const db = tx as typeof sql
+    await db`select id from invoices where id = ${sweep.invoice_id} for update`
+    await db`
+      update sweeps
+      set status = 'completed', tx_hashes = ${JSON.stringify(txHashes)}::jsonb, error = null, updated_at = now()
+      where id = ${sweep.id}
+    `
+    await db`
+      update payments set status = 'swept'
+      where invoice_id = ${sweep.invoice_id} and chain_id = ${sweep.source_chain_id} and status = 'confirmed'
+    `
+  })
   await emitEvent('sweep.completed', sweep.id, {
     invoice_id: sweep.invoice_id,
     source_chain_id: sweep.source_chain_id,

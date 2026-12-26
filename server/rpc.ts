@@ -117,14 +117,35 @@ export async function getNativeBalance(chain: ChainConfig, address: Address): Pr
   return getPublicClient(chain).getBalance({ address })
 }
 
-/** ERC-20 USDC balance in payment micro units (6 decimals). */
-export async function getUsdcBalance(chain: ChainConfig, address: Address): Promise<bigint> {
+/**
+ * ERC-20 USDC balance in payment micro units (6 decimals).
+ * Pass `blockNumber` to read a historical/finalized balance. Callers that credit
+ * deposits must use the finalized height, not `latest`.
+ */
+export async function getUsdcBalance(chain: ChainConfig, address: Address, blockNumber?: bigint): Promise<bigint> {
   return getPublicClient(chain).readContract({
     address: chain.usdc,
     abi: erc20Abi,
     functionName: 'balanceOf',
     args: [address],
+    ...(blockNumber === undefined ? {} : { blockNumber }),
   })
+}
+
+/** Historical balanceOf; returns null when the RPC cannot serve that block. */
+export async function getUsdcBalanceAt(
+  chain: ChainConfig,
+  address: Address,
+  blockNumber: bigint,
+): Promise<bigint | null> {
+  try {
+    return await getUsdcBalance(chain, address, blockNumber)
+  } catch (error) {
+    console.warn(
+      `[rpc] ${chain.name} balanceOf at block ${blockNumber.toString()} failed: ${error instanceof Error ? error.message : String(error)}`,
+    )
+    return null
+  }
 }
 
 /**

@@ -16,9 +16,9 @@ import type { Address } from 'viem'
 import { config } from './config'
 import { sql } from './db'
 import { expireDueInvoices } from './invoices'
-import { creditBalanceFallback, ingestPayment, recoverDetectedPayments, recordUnmatchedPayment } from './payments'
+import { creditBalanceFallback, creditCancelledFallback, ingestPayment, recoverDetectedPayments, recordUnmatchedPayment } from './payments'
 import { processPendingSweeps } from './dispatcher'
-import { getUsdcBalance, headBlock, scanIncomingTransfers } from './rpc'
+import { getUsdcBalanceAt, headBlock, scanIncomingTransfers } from './rpc'
 import { deliverDue } from './webhooks'
 import { newId } from './ids'
 import type { InvoiceRow } from './types'
@@ -58,19 +58,17 @@ export async function reconcileInvoiceBalance(
   chain: (typeof config.chains)[number],
   invoice: InvoiceRow,
   blockNumber: bigint,
-  readBalance: (address: Address) => Promise<bigint> = (address) => getUsdcBalance(chain, address),
+  readBalance: (address: Address, atBlock: bigint) => Promise<bigint | null> = (address, atBlock) =>
+    getUsdcBalanceAt(chain, address, atBlock),
 ): Promise<void> {
-  const balance = await readBalance(invoice.deposit_address as Address)
+  const readFinalizedBalance = () => readBalance(invoice.deposit_address as Address, blockNumber)
   if (invoice.status === 'cancelled') {
-    if (balance <= 0n) return
-    await recordUnmatchedPayment({
+    await creditCancelledFallback({
       invoiceId: invoice.id,
       chainId: chain.chainId,
-      amountMicro: balance,
-      txHash: `recon_${invoice.id}_${blockNumber.toString()}_${newId('obs')}`,
-      logIndex: 0,
       blockNumber,
-      fromAddress: null,
+      observationId: newId('obs'),
+      readFinalizedBalance,
     })
     return
   }
@@ -78,9 +76,9 @@ export async function reconcileInvoiceBalance(
   await creditBalanceFallback({
     invoiceId: invoice.id,
     chainId: chain.chainId,
-    balanceMicro: balance,
     blockNumber,
     observationId: newId('obs'),
+    readFinalizedBalance,
   })
 }
 

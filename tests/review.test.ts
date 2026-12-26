@@ -15,9 +15,10 @@ import {
   simulatePayment,
   creditBalanceFallback,
   recoverDetectedPayments,
+  recordUnmatchedPayment,
 } from '../server/payments'
 import { processPendingSweeps, sweepChainSupported } from '../server/dispatcher'
-import { loadWatchInvoices, tick } from '../server/watcher'
+import { loadWatchInvoices, reconcileInvoiceBalance, tick } from '../server/watcher'
 import { withGasMargin } from '../server/gas'
 import { config } from '../server/config'
 import { buildApi } from '../server/api'
@@ -262,9 +263,9 @@ describe('round 2 review regressions', () => {
     const first = await creditBalanceFallback({
       invoiceId: invoice.id,
       chainId: config.hub.chainId,
-      balanceMicro: 5_000_000n,
       blockNumber: 100n,
       observationId: 'obs_a',
+      readFinalizedBalance: async () => 5_000_000n,
     })
     expect(first?.payment.amount_micro.toString()).toBe('5000000')
     await processPendingSweeps(5)
@@ -274,9 +275,9 @@ describe('round 2 review regressions', () => {
     const second = await creditBalanceFallback({
       invoiceId: invoice.id,
       chainId: config.hub.chainId,
-      balanceMicro: 5_000_000n,
       blockNumber: 200n,
       observationId: 'obs_b',
+      readFinalizedBalance: async () => 5_000_000n,
     })
     expect(second?.payment.tx_hash).not.toBe(first?.payment.tx_hash)
     expect(second?.payment.id).not.toBe(first?.payment.id)
@@ -287,9 +288,9 @@ describe('round 2 review regressions', () => {
     const blocked = await creditBalanceFallback({
       invoiceId: inflight.invoice.id,
       chainId: config.hub.chainId,
-      balanceMicro: 3_000_000n,
       blockNumber: 300n,
       observationId: 'obs_c',
+      readFinalizedBalance: async () => 3_000_000n,
     })
     expect(blocked).toBeNull()
     const payments = await sql`select id from payments where invoice_id = ${inflight.invoice.id}`
@@ -332,18 +333,19 @@ describe('round 2 review regressions', () => {
     expect(merged.reduce((sum, row) => sum + row.value, 0n)).toBe(7_000_000n)
 
     const { invoice } = await createInvoice({ amount: '7.00' })
+    const multiTx = `0xmultiinvoice${Date.now()}`
     await ingestPayment({
       invoiceId: invoice.id,
       chainId: config.hub.chainId,
       amountMicro: 3_000_000n,
-      txHash: '0xmultiinvoice',
+      txHash: multiTx,
       logIndex: 1,
     })
     const second = await ingestPayment({
       invoiceId: invoice.id,
       chainId: config.hub.chainId,
       amountMicro: 4_000_000n,
-      txHash: '0xmultiinvoice',
+      txHash: multiTx,
       logIndex: 2,
     })
     expect(second?.invoice.status).toBe('paid')
@@ -407,5 +409,148 @@ describe('round 2 review regressions', () => {
     const paidEvents = await sql`select id from events where object_id = ${invoice.id} and type = 'invoice.paid'`
     expect(paidEvents).toHaveLength(0)
     expect((await mustGetInvoice(invoice.id)).status).toBe('open')
+  })
+})
+
+describe('round 2 fallback and recovery regressions', () => {
+  test('High 1: unfinalized latest balance is not credited before the finalized log scan', async () => {
+    const { invoice } = await createInvoice({ amount: '5.00' })
+    const finalized = 50n
+    await reconcileInvoiceBalance(arc, invoice, finalized, async (_address, atBlock) => {
+      // Deposit is visible at latest, but not yet at the finalized height.
+      return atBlock === finalized ? 0n : 5_000_000n
+    })
+    let payments = await sql`select id, amount_micro, status from payments where invoice_id = ${invoice.id}`
+    expect(payments).toHaveLength(0)
+
+    const scanned = await ingestPayment({
+      invoiceId: invoice.id,
+      chainId: config.hub.chainId,
+      amountMicro: 5_000_000n,
+      txHash: `0xfinalized${Date.now()}`,
+      logIndex: 0,
+      blockNumber: finalized,
+    })
+    expect(scanned?.invoice.status).toBe('paid')
+    payments = await sql`select id from payments where invoice_id = ${invoice.id}`
+    expect(payments).toHaveLength(1)
+    expect(toMicro((await mustGetInvoice(invoice.id)).amount_paid_micro)).toBe(5_000_000n)
+  })
+
+  test('High 2: a sweep completing before the locked balance re-read does not double-credit', async () => {
+    const { invoice } = await createInvoice({ amount: '4.00' })
+    const paid = await simulatePayment(invoice.id, config.hub.chainId, 4_000_000n)
+    expect(paid).not.toBeNull()
+
+    let onchain = 4_000_000n
+    const credited = await creditBalanceFallback({
+      invoiceId: invoice.id,
+      chainId: config.hub.chainId,
+      blockNumber: 80n,
+      observationId: 'race_obs',
+      readFinalizedBalance: async () => {
+        // Sweep finishes after fallback started but before the locked re-read returns.
+        await processPendingSweeps(5)
+        onchain = 0n
+        return onchain
+      },
+    })
+    // In-flight sweep is skipped; after completion the next locked read sees 0.
+    expect(credited).toBeNull()
+    await processPendingSweeps(5)
+    onchain = 0n
+    const afterSweep = await creditBalanceFallback({
+      invoiceId: invoice.id,
+      chainId: config.hub.chainId,
+      blockNumber: 81n,
+      observationId: 'race_obs_2',
+      readFinalizedBalance: async () => onchain,
+    })
+    expect(afterSweep).toBeNull()
+    const payments = await sql`select amount_micro, status from payments where invoice_id = ${invoice.id}`
+    expect(payments).toHaveLength(1)
+    expect(payments[0]?.status).toBe('swept')
+    expect(toMicro((await mustGetInvoice(invoice.id)).amount_paid_micro)).toBe(4_000_000n)
+  })
+
+  test('Medium 1: cancelled invoice fallback records one unmatched delta across polls', async () => {
+    const { invoice } = await createInvoice({ amount: '2.00' })
+    await cancelInvoice(invoice.id)
+    for (let i = 0; i < 3; i += 1) {
+      await reconcileInvoiceBalance(arc, { ...invoice, status: 'cancelled' }, 90n, async () => 2_000_000n)
+    }
+    const payments = await sql`select status, amount_micro from payments where invoice_id = ${invoice.id}`
+    expect(payments).toHaveLength(1)
+    expect(payments[0]?.status).toBe('unmatched')
+    expect(String(payments[0]?.amount_micro)).toBe('2000000')
+    const events = await sql`select id from events where type = 'payment.unmatched' and payload::text like ${'%' + invoice.id + '%'}`
+    expect(events).toHaveLength(1)
+  })
+
+  test('Medium 2: null block_number is not auto-confirmed; cancelled recovery emits unmatched', async () => {
+    const open = await createInvoice({ amount: '1.00' })
+    const unnumbered = await recordPayment({
+      invoiceId: open.invoice.id,
+      chainId: config.hub.chainId,
+      amountMicro: 1_000_000n,
+      txHash: `0xnominute${Date.now()}`,
+      logIndex: 0,
+      blockNumber: null,
+    })
+    expect(unnumbered?.status).toBe('detected')
+    await recoverDetectedPayments({ [config.hub.chainId]: 100n })
+    const still = await sql`select status from payments where id = ${unnumbered!.id}`
+    expect(still[0]?.status).toBe('detected')
+    expect((await mustGetInvoice(open.invoice.id)).status).toBe('open')
+
+    const cancelled = await createInvoice({ amount: '1.00' })
+    const detected = await recordPayment({
+      invoiceId: cancelled.invoice.id,
+      chainId: config.hub.chainId,
+      amountMicro: 1_000_000n,
+      txHash: `0xcancelrecover${Date.now()}`,
+      logIndex: 0,
+      blockNumber: 10n,
+    })
+    await cancelInvoice(cancelled.invoice.id)
+    await recoverDetectedPayments({ [config.hub.chainId]: 20n })
+    const row = await sql`select status from payments where id = ${detected!.id}`
+    expect(row[0]?.status).toBe('unmatched')
+    const events = await sql`select id from events where type = 'payment.unmatched' and object_id = ${detected!.id}`
+    expect(events).toHaveLength(1)
+    const sweeps = await sql`select id from sweeps where invoice_id = ${cancelled.invoice.id}`
+    expect(sweeps).toHaveLength(0)
+  })
+
+  test('Medium 3: duplicate unmatched insert emits payment.unmatched only once', async () => {
+    const { invoice } = await createInvoice({ amount: '1.00' })
+    await cancelInvoice(invoice.id)
+    const input = {
+      invoiceId: invoice.id,
+      chainId: config.hub.chainId,
+      amountMicro: 1_000_000n,
+      txHash: `0xdupunmatch${Date.now()}`,
+      logIndex: 0,
+    }
+    const [first, second] = await Promise.all([recordUnmatchedPayment(input), recordUnmatchedPayment(input)])
+    expect(first?.id).toBe(second?.id)
+    const payments = await sql`select id from payments where invoice_id = ${invoice.id}`
+    expect(payments).toHaveLength(1)
+    const events = await sql`select id from events where type = 'payment.unmatched' and object_id = ${first!.id}`
+    expect(events).toHaveLength(1)
+  })
+
+  test('Low: fallback created flag follows a real insert, not detected status', async () => {
+    const { invoice } = await createInvoice({ amount: '1.00' })
+    const first = await creditBalanceFallback({
+      invoiceId: invoice.id,
+      chainId: config.hub.chainId,
+      blockNumber: 12n,
+      observationId: 'created_obs',
+      readFinalizedBalance: async () => 1_000_000n,
+    })
+    expect(first).not.toBeNull()
+    const detectedEvents = await sql`select id from events where type = 'payment.detected' and object_id = ${first!.payment.id}`
+    expect(detectedEvents).toHaveLength(1)
   })
 })
