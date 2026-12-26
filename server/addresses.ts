@@ -6,8 +6,9 @@
  * bytes32 salt. Payer sends USDC to it on any chain; the operator later calls
  * `factory.sweep(salt, token)` to consolidate.
  *
- * The same address appears on every chain when the factory and implementation are
- * deployed at the same address on each chain (deterministic deployment).
+ * The same address can appear on another EVM chain later if the factory and
+ * implementation are deployed at the same addresses there. Today only Arc is
+ * registered, so payers send USDC on the active Arc network.
  */
 
 import { getAddress, getCreate2Address, keccak256, toBytes, type Hex } from 'viem'

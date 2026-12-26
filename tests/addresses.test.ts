@@ -12,6 +12,7 @@ describe('deposit addresses', () => {
   })
 
   test('demo deposit address is well-formed and deterministic', () => {
+    // addressMode depends on process env; default test env is simulate/demo.
     const salt = invoiceSalt('inv_demo')
     const first = predictDepositAddress(salt)
     const second = predictDepositAddress(salt)

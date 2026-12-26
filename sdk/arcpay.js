@@ -57,6 +57,10 @@ export function createArcPay({ baseUrl, secretKey }) {
     listPayments(invoiceId) {
       return request(baseUrl, `/v1/invoices/${encodeURIComponent(invoiceId)}/payments`, { headers: auth })
     },
+    verifyPayment(params = {}) {
+      const query = new URLSearchParams(params).toString()
+      return request(baseUrl, `/v1/verify${query ? `?${query}` : ''}`, { headers: auth })
+    },
     createWebhookEndpoint(url, secret) {
       return request(baseUrl, '/v1/webhooks/endpoints', { method: 'POST', headers: auth, body: { url, secret } })
     },

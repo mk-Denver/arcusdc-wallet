@@ -51,7 +51,7 @@ export async function assertSafeWebhookUrl(raw: string): Promise<void> {
     throw new WebhookUrlError('webhook url must be an absolute URL')
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new WebhookUrlError('webhook url must use http or https')
-  if (config.webhookAllowPrivate) return
+  if (config.webhookAllowPrivate || process.env.WEBHOOK_ALLOW_PRIVATE === 'true' || process.env.WEBHOOK_ALLOW_PRIVATE === '1') return
 
   const host = url.hostname
   if (isIP(host)) {
@@ -113,20 +113,38 @@ export async function createEndpoint(url: string, secret?: string) {
   return { id, url, secret: s, enabled: true }
 }
 
+export async function listEndpoints() {
+  return sql`select id, url, enabled, created_at from webhook_endpoints order by created_at desc`
+}
+
+export async function listDeliveries(limit = 50) {
+  const numeric = Number(limit)
+  const capped = Number.isFinite(numeric) ? Math.min(Math.max(Math.trunc(numeric), 1), 200) : 50
+  return sql`
+    select id, event_id, event_type, status, attempts, last_http_status, last_error, next_attempt_at, created_at, delivered_at
+    from webhook_deliveries order by created_at desc limit ${capped}
+  `
+}
+
 /**
  * Record an event and enqueue one delivery per enabled endpoint.
  * Returns the event id (or null when no endpoints exist).
  */
-export async function emitEvent(type: string, objectId: string | null, data: Record<string, unknown>): Promise<string> {
+export async function emitEvent(
+  type: string,
+  objectId: string | null,
+  data: Record<string, unknown>,
+  db: typeof sql = sql,
+): Promise<string> {
   const eventId = newEventId()
   const createdAt = new Date().toISOString()
   const payload = { id: eventId, type, object: objectId, created_at: createdAt, data }
 
-  await sql`insert into events (id, type, object_id, payload) values (${eventId}, ${type}, ${objectId}, ${JSON.stringify(payload)}::jsonb)`
+  await db`insert into events (id, type, object_id, payload) values (${eventId}, ${type}, ${objectId}, ${JSON.stringify(payload)}::jsonb)`
 
-  const endpoints = await sql`select id from webhook_endpoints where enabled = true`
+  const endpoints = await db`select id from webhook_endpoints where enabled = true`
   for (const endpoint of endpoints) {
-    await sql`
+    await db`
       insert into webhook_deliveries (id, endpoint_id, event_id, event_type, payload, status, attempts, next_attempt_at)
       values (${newId('whd')}, ${endpoint.id}, ${eventId}, ${type}, ${JSON.stringify(payload)}::jsonb, 'pending', 0, now())
     `

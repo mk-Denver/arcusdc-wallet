@@ -6,12 +6,27 @@
  *   bun run verify:live inv_abc123   # also compare an invoice's deposit address
  *
  * Exits non-zero if any check fails. Never signs or sends a transaction.
+ *
+ * Gas checks use the chain registry: on Arc the operator's native balance is
+ * USDC (18 decimals) shared with the ERC-20 interface, and maxFeePerGas must
+ * clear the chain's fee floor.
  */
 
-import { formatEther, getAddress } from 'viem'
+import { getAddress } from 'viem'
 import { config } from './config'
 import { invoiceSalt, predictDepositAddress } from './addresses'
-import { factoryAbi, getPublicClient, hubAbi, operatorAddress } from './rpc'
+import {
+  estimateFees,
+  factoryAbi,
+  getNativeBalance,
+  getPublicClient,
+  getUsdcBalance,
+  hubAbi,
+  operatorAddress,
+  readUsdcDecimals,
+} from './rpc'
+import { formatNativeGas, nativeWeiToPaymentMicro } from './gas'
+import { formatUsdc } from './money'
 import { mustGetInvoice } from './invoices'
 
 interface Result {
@@ -71,6 +86,12 @@ async function main(): Promise<void> {
     const hub = config.hubAddresses.get(chain.chainId)
     try {
       const client = getPublicClient(chain)
+      const rpcChainId = await client.getChainId()
+      record(rpcChainId === chain.chainId, scope, 'RPC chain id matches registry', String(rpcChainId))
+
+      const usdcDecimals = await readUsdcDecimals(chain)
+      record(usdcDecimals === chain.usdcDecimals, scope, 'USDC ERC-20 decimals match registry', String(usdcDecimals))
+
       const [factoryCode, implCode, hubCode] = await Promise.all([
         client.getBytecode({ address: factory }),
         client.getBytecode({ address: impl }),
@@ -130,8 +151,27 @@ async function main(): Promise<void> {
       const paused = await client.readContract({ address: hub, abi: hubAbi, functionName: 'paused' })
       record(!paused, scope, 'hub is not paused')
 
-      const balance = await client.getBalance({ address: operator })
-      record(balance > 0n, scope, 'operator has gas', `${formatEther(balance)} native`)
+      const nativeBalance = await getNativeBalance(chain, operator)
+      record(nativeBalance > 0n, scope, 'operator has native gas', formatNativeGas(chain, nativeBalance))
+
+      const fees = await estimateFees(chain)
+      record(
+        fees.maxFeePerGas >= chain.nativeGas.minFeePerGasWei,
+        scope,
+        'maxFeePerGas clears chain fee floor',
+        `${fees.maxFeePerGas.toString()} wei (floor ${chain.nativeGas.minFeePerGasWei.toString()})`,
+      )
+
+      if (chain.nativeGas.sharedWithPaymentToken) {
+        const erc20 = await getUsdcBalance(chain, operator)
+        const fromNative = nativeWeiToPaymentMicro(chain, nativeBalance)
+        record(
+          erc20 === fromNative,
+          scope,
+          'native gas balance matches ERC-20 USDC (shared balance)',
+          `erc20=${formatUsdc(erc20)} native_as_usdc=${formatUsdc(fromNative)}`,
+        )
+      }
 
       if (invoice) {
         const salt = invoiceSalt(invoice.id)

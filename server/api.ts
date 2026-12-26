@@ -4,7 +4,7 @@ import { cors } from 'hono/cors'
 import QRCode from 'qrcode'
 import { config } from './config'
 import { sql } from './db'
-import { getChainById } from './chains'
+import { clientConfig, serializeInvoice, serializePayment } from './serialize'
 import { ApiError, badRequest, notFound, unauthorized } from './errors'
 import {
   adminEnabled,
@@ -14,15 +14,22 @@ import {
   requireAdmin,
   setAdminCookie,
   verifyAdminPassword,
+  configuredAdminPassword,
 } from './admin'
 import { createApiKey, hashToken, listApiKeys, requireKey, revokeApiKey } from './keys'
 import { withIdempotency } from './idempotency'
 import { cancelInvoice, createInvoice, listInvoices, mustGetInvoice } from './invoices'
-import { listPaymentsForInvoice, simulatePayment } from './payments'
-import { clientConfig, serializeInvoice, serializePayment } from './serialize'
-import { createEndpoint, emitEvent, WebhookUrlError } from './webhooks'
+import { listPaymentsForInvoice, simulatePayment, verifyPaymentQuery } from './payments'
+import { createEndpoint, emitEvent, listDeliveries, listEndpoints, WebhookUrlError } from './webhooks'
 import { toMicro } from './money'
-import { getChainById as chainById } from './chains'
+import {
+  adminInvoiceDetail,
+  listWalletActivity,
+  quoteWalletSend,
+  sendWalletUsdc,
+  simulateWalletReceive,
+  walletOverview,
+} from './wallet'
 import type { InvoiceRow, TakeResponse } from './types'
 
 const rateBuckets = new Map<string, { count: number; resetAt: number }>()
@@ -82,6 +89,28 @@ function rateLimit(c: Context): void {
   bucket.count += 1
   if (bucket.count > config.rateLimitPerMin) {
     throw new ApiError(429, 'RATE_LIMITED', 'Too many requests, slow down')
+  }
+}
+
+function parseLimit(raw: string | undefined, fallback = 50): number {
+  const value = Number(raw ?? fallback)
+  if (!Number.isFinite(value)) return fallback
+  return Math.min(Math.max(Math.trunc(value), 1), 200)
+}
+
+function serializeVerification(result: Awaited<ReturnType<typeof verifyPaymentQuery>>) {
+  const payment = result.payment ? serializePayment(result.payment) : null
+  return {
+    query: result.query,
+    match: result.match,
+    verified: result.verified,
+    payment_confirmed: result.payment_confirmed,
+    invoice_paid: result.invoice_paid,
+    invoice: result.invoice ? serializeInvoice(result.invoice) : null,
+    payment,
+    payment_status: payment?.status ?? null,
+    payment_amount: payment?.amount ?? null,
+    payments: result.payments.map(serializePayment),
   }
 }
 
@@ -153,7 +182,15 @@ export function buildApi(): Hono {
   app.get('/health', (c) => c.json({ ok: true, network: config.network, mode: config.mode, time: new Date().toISOString() }))
   app.get('/v1/config', (c) => c.json(clientConfig()))
 
-  app.get('/', (c) => c.redirect('/settings'))
+  app.get('/', async (c) => {
+    const html = await Bun.file(new URL('../public/wallet.html', import.meta.url)).text()
+    return c.html(html)
+  })
+
+  app.get('/wallet', async (c) => {
+    const html = await Bun.file(new URL('../public/wallet.html', import.meta.url)).text()
+    return c.html(html)
+  })
 
   app.get('/checkout', async (c) => {
     const html = await Bun.file(new URL('../public/checkout.html', import.meta.url)).text()
@@ -161,6 +198,11 @@ export function buildApi(): Hono {
   })
 
   app.get('/settings', async (c) => {
+    const html = await Bun.file(new URL('../public/settings.html', import.meta.url)).text()
+    return c.html(html)
+  })
+
+  app.get('/developers', async (c) => {
     const html = await Bun.file(new URL('../public/settings.html', import.meta.url)).text()
     return c.html(html)
   })
@@ -174,7 +216,7 @@ export function buildApi(): Hono {
     assertSameOrigin(c)
     const body = await readJson(c)
     const password = typeof body.password === 'string' ? body.password : ''
-    const expected = config.adminPassword
+    const expected = configuredAdminPassword()
     if (!expected || !verifyAdminPassword(password, expected)) throw unauthorized('Invalid admin password')
     clearLoginLimit(c)
     setAdminCookie(c)
@@ -210,6 +252,112 @@ export function buildApi(): Hono {
     const revoked = await revokeApiKey(c.req.param('id'))
     if (!revoked) throw notFound('Active API key not found')
     return c.json({ api_key: revoked })
+  })
+
+  app.get('/v1/admin/webhooks/endpoints', async (c) => {
+    requireAdmin(c)
+    return c.json({ data: await listEndpoints() })
+  })
+
+  app.post('/v1/admin/webhooks/endpoints', async (c) => {
+    requireAdmin(c)
+    assertSameOrigin(c)
+    const body = await readJson(c)
+    const url = optString(body.url, 'url', 2048)
+    if (!url) throw badRequest('MISSING_URL', 'url is required')
+    const secret = optString(body.secret, 'secret', 256)
+    try {
+      const endpoint = await createEndpoint(url, secret)
+      return c.json({ endpoint }, 201)
+    } catch (error) {
+      if (error instanceof WebhookUrlError) throw badRequest('INVALID_WEBHOOK_URL', error.message)
+      throw error
+    }
+  })
+
+  app.get('/v1/admin/webhooks/deliveries', async (c) => {
+    requireAdmin(c)
+    const limit = parseLimit(c.req.query('limit'))
+    return c.json({ data: await listDeliveries(limit) })
+  })
+
+  app.post('/v1/admin/webhooks/test', async (c) => {
+    requireAdmin(c)
+    assertSameOrigin(c)
+    const eventId = await emitEvent('webhook.test', null, { message: 'Test event from arcusdc-wallet', sent_at: new Date().toISOString() })
+    return c.json({ ok: true, event_id: eventId })
+  })
+
+  app.get('/v1/admin/verify', async (c) => {
+    requireAdmin(c)
+    const query = (c.req.query('q') ?? c.req.query('invoice_id') ?? c.req.query('tx_hash') ?? '').trim()
+    if (!query) throw badRequest('MISSING_QUERY', 'Provide q, invoice_id, or tx_hash')
+    return c.json(serializeVerification(await verifyPaymentQuery(query)))
+  })
+
+  // ── Wallet (admin session) ────────────────────────────────────────────────
+  app.get('/v1/admin/wallet', async (c) => {
+    requireAdmin(c)
+    return c.json(await walletOverview())
+  })
+
+  app.get('/v1/admin/wallet/activity', async (c) => {
+    requireAdmin(c)
+    return c.json({ data: await listWalletActivity(parseLimit(c.req.query('limit'))) })
+  })
+
+  app.get('/v1/admin/wallet/quote', async (c) => {
+    requireAdmin(c)
+    return c.json(await quoteWalletSend(c.req.query('to'), c.req.query('amount')))
+  })
+
+  app.post('/v1/admin/wallet/send', async (c) => {
+    requireAdmin(c)
+    assertSameOrigin(c)
+    const body = await readJson(c)
+    const transfer = await sendWalletUsdc({ to: body.to, amount: body.amount, memo: body.memo })
+    return c.json({ transfer }, 201)
+  })
+
+  app.post('/v1/admin/wallet/simulate-receive', async (c) => {
+    requireAdmin(c)
+    assertSameOrigin(c)
+    if (!config.allowDemoPay) throw notFound('Demo payments are disabled')
+    const body = await readJson(c)
+    const transfer = await simulateWalletReceive(body.amount, body.memo)
+    return c.json({ transfer }, 201)
+  })
+
+  app.get('/v1/admin/invoices', async (c) => {
+    requireAdmin(c)
+    const status = c.req.query('status') ?? undefined
+    const invoices = await listInvoices(status, parseLimit(c.req.query('limit')))
+    return c.json({ data: invoices.map(serializeInvoice) })
+  })
+
+  app.post('/v1/admin/invoices', async (c) => {
+    requireAdmin(c)
+    assertSameOrigin(c)
+    const body = await readJson(c)
+    if (body.amount === undefined) throw badRequest('MISSING_AMOUNT', 'amount is required')
+    const { invoice, token } = await createInvoice({
+      amount: String(body.amount),
+      description: optString(body.description, 'description', 500),
+      externalId: optString(body.external_id, 'external_id', 200),
+    })
+    return c.json(
+      {
+        invoice: serializeInvoice(invoice),
+        client_secret: token,
+        checkout_url: `${config.publicBaseUrl}/checkout#token=${token}`,
+      },
+      201,
+    )
+  })
+
+  app.get('/v1/admin/invoices/:id', async (c) => {
+    requireAdmin(c)
+    return c.json(await adminInvoiceDetail(c.req.param('id')))
   })
 
   // ── Invoices (secret key) ─────────────────────────────────────────────────
@@ -271,6 +419,13 @@ export function buildApi(): Hono {
     return c.json({ data: payments.map(serializePayment) })
   })
 
+  app.get('/v1/verify', async (c) => {
+    await requireKey(c, ['secret'])
+    const query = (c.req.query('q') ?? c.req.query('invoice_id') ?? c.req.query('tx_hash') ?? '').trim()
+    if (!query) throw badRequest('MISSING_QUERY', 'Provide q, invoice_id, or tx_hash')
+    return c.json(serializeVerification(await verifyPaymentQuery(query)))
+  })
+
   // ── Checkout session (publishable key / session token) ────────────────────
   app.get('/v1/sessions/current', async (c) => {
     const { invoice, session } = await sessionFromToken(c)
@@ -285,7 +440,13 @@ export function buildApi(): Hono {
         cancel_url: invoice.cancel_url,
         mobile_deep_link: invoice.mobile_deep_link,
         simulate: config.allowDemoPay,
-        chains: config.chains.map((chain) => ({ chainId: chain.chainId, name: chain.name, cctpDomain: chain.cctpDomain })),
+        chains: config.chains.map((chain) => ({
+          key: chain.key,
+          chainId: chain.chainId,
+          name: chain.name,
+          usdc: chain.usdc,
+          explorer: chain.explorer,
+        })),
       },
     })
   })
@@ -297,13 +458,15 @@ export function buildApi(): Hono {
     if (invoice.status !== 'open') throw badRequest('INVOICE_NOT_OPEN', `Invoice is ${invoice.status}`)
     const body = await readJson(c)
     const chainId = typeof body.chain_id === 'number' ? body.chain_id : config.hub.chainId
-    const chain = chainById(chainId)
-    if (!chain) throw badRequest('UNKNOWN_CHAIN', `Unknown chain ${chainId}`)
+    const chain = config.chains.find((entry) => entry.chainId === chainId) ?? (typeof body.chain_key === 'string'
+      ? config.chains.find((entry) => entry.key === body.chain_key)
+      : undefined)
+    if (!chain) throw badRequest('UNKNOWN_CHAIN', `Unknown or inactive chain ${chainId}`)
 
     const amount = toMicro(invoice.amount_micro) - toMicro(invoice.amount_paid_micro)
     if (amount <= 0n) throw badRequest('NOTHING_DUE', 'Invoice already paid')
-    await simulatePayment(invoice.id, chainId, amount)
-    return c.json({ ok: true, invoice_id: invoice.id, amount_micro: amount.toString() })
+    await simulatePayment(invoice.id, chain.chainId, amount)
+    return c.json({ ok: true, invoice_id: invoice.id, chain_id: chain.chainId, amount_micro: amount.toString() })
   })
 
   // ── Webhook management (secret key) ───────────────────────────────────────
@@ -324,18 +487,13 @@ export function buildApi(): Hono {
 
   app.get('/v1/webhooks/endpoints', async (c) => {
     await requireKey(c, ['secret'])
-    const rows = await sql`select id, url, enabled, created_at from webhook_endpoints order by created_at desc`
-    return c.json({ data: rows })
+    return c.json({ data: await listEndpoints() })
   })
 
   app.get('/v1/webhooks/deliveries', async (c) => {
     await requireKey(c, ['secret'])
-    const limit = Math.min(Math.max(Number(c.req.query('limit') ?? 50), 1), 200)
-    const rows = await sql`
-      select id, event_id, event_type, status, attempts, last_http_status, last_error, next_attempt_at, created_at, delivered_at
-      from webhook_deliveries order by created_at desc limit ${limit}
-    `
-    return c.json({ data: rows })
+    const limit = parseLimit(c.req.query('limit'))
+    return c.json({ data: await listDeliveries(limit) })
   })
 
   app.post('/v1/webhooks/test', async (c) => {

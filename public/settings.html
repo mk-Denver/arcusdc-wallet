@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>ArcPay wallet settings</title>
+<title>ArcPay wallet</title>
 <style>
   :root {
     color-scheme: dark;
@@ -25,21 +25,26 @@
     background: radial-gradient(1200px 600px at 50% -10%, #14203a, var(--bg));
     color: #e8ecf5;
   }
-  .shell { width: 100%; max-width: 980px; margin: 0 auto; }
-  .topbar { display: flex; align-items: center; gap: 14px; margin-bottom: 22px; }
+  .shell { width: 100%; max-width: 1040px; margin: 0 auto; }
+  .topbar { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; }
   .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; letter-spacing: .02em; color: var(--muted); font-size: 13px; text-transform: uppercase; }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 12px var(--accent); }
   .badges { display: flex; gap: 6px; margin-left: auto; }
   .badge { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; text-transform: uppercase; letter-spacing: .06em; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 26px; box-shadow: 0 24px 60px rgba(0,0,0,.5); }
+  .tabs { display: flex; gap: 8px; margin: 0 0 18px; }
+  .tab { background: transparent; }
+  a.tab { color: #e8ecf5; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; font-size: 13px; }
+  .tab.active { border-color: var(--accent); color: #fff; background: rgba(91,140,255,.12); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 26px; box-shadow: 0 24px 60px rgba(0,0,0,.5); margin-bottom: 16px; }
   .card.narrow { max-width: 440px; margin: 8vh auto 0; }
   h1 { font-size: 20px; margin: 0 0 6px; }
+  h2 { font-size: 16px; margin: 0 0 8px; }
   p { line-height: 1.55; }
   .muted { color: var(--muted); font-size: 13px; margin: 0 0 18px; }
-  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
   .field { display: flex; flex-direction: column; gap: 7px; margin-bottom: 14px; }
   .field span { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
-  input, select {
+  input, select, textarea {
     width: 100%;
     background: #0c1220;
     border: 1px solid var(--line);
@@ -49,7 +54,7 @@
     font-size: 14px;
     outline: none;
   }
-  input:focus, select:focus { border-color: var(--accent); }
+  input:focus, select:focus, textarea:focus { border-color: var(--accent); }
   button {
     cursor: pointer;
     border: 1px solid var(--line);
@@ -71,6 +76,7 @@
   .create .field { margin-bottom: 0; }
   .create .grow { flex: 1 1 220px; }
   .alert { border: 1px solid rgba(255,92,108,.5); background: rgba(255,92,108,.08); color: #ffd3d8; border-radius: 12px; padding: 12px 14px; margin-bottom: 16px; font-size: 13px; }
+  .okbox { border: 1px solid rgba(46,204,113,.4); background: rgba(46,204,113,.08); color: #d4ffe6; border-radius: 12px; padding: 12px 14px; margin-top: 12px; font-size: 13px; }
   .reveal { border: 1px solid rgba(245,166,35,.4); background: rgba(245,166,35,.07); border-radius: 14px; padding: 16px; margin-bottom: 22px; }
   .reveal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
   .warn { color: var(--warn); font-size: 12px; margin: 6px 0 12px; }
@@ -89,12 +95,17 @@
   .status-revoked { color: var(--bad); }
   .empty { color: var(--muted); font-size: 13px; border: 1px dashed var(--line); border-radius: 12px; padding: 24px; text-align: center; }
   .foot { color: var(--muted); font-size: 12px; margin-top: 14px; text-align: center; }
+  .snippet { position: relative; margin: 10px 0 18px; }
+  .snippet pre { margin: 0; background: #0c1220; border: 1px solid var(--line); border-radius: 12px; padding: 14px 14px 14px; overflow-x: auto; font-size: 12px; line-height: 1.5; color: #d5def0; white-space: pre; }
+  .snippet button { position: absolute; top: 8px; right: 8px; }
+  .verify-result { margin-top: 14px; }
   [hidden] { display: none !important; }
-  @media (max-width: 620px) {
+  @media (max-width: 720px) {
     .card { padding: 20px; }
     .create { flex-direction: column; align-items: stretch; }
     .primary.compact { width: 100%; }
     .badges { display: none; }
+    .topbar { flex-wrap: wrap; }
   }
 </style>
 </head>
@@ -113,7 +124,7 @@
 
   <section id="loginCard" class="card narrow" hidden>
     <h1>Wallet settings</h1>
-    <p class="muted">Enter the admin password to generate and revoke API keys.</p>
+    <p class="muted">Enter the admin password to manage API keys and developer integrations. The wallet home is at <a href="/" style="color:#9db8ff">/</a>.</p>
     <form id="loginForm">
       <label class="field">
         <span>Admin password</span>
@@ -129,50 +140,155 @@
   </section>
 
   <section id="panel" hidden>
-    <div class="card">
-      <div class="section-head">
-        <div>
-          <h1>API keys</h1>
-          <p class="muted">Secret keys are for server-to-server calls. Publishable keys are safe in browsers. Each key is shown only once, at creation.</p>
+    <nav class="tabs" aria-label="Wallet sections">
+      <a class="tab" href="/" style="text-decoration:none;display:inline-flex;align-items:center">Wallet</a>
+      <button id="tabKeys" class="tab active" type="button">API keys</button>
+      <button id="tabDev" class="tab" type="button">Developers / Integrations</button>
+    </nav>
+
+    <div id="keysView">
+      <div class="card">
+        <div class="section-head">
+          <div>
+            <h1>API keys</h1>
+            <p class="muted">Secret keys are for server-to-server calls. Publishable keys are safe in browsers. Each key is shown only once, at creation.</p>
+          </div>
+        </div>
+
+        <form id="createForm" class="create">
+          <label class="field">
+            <span>Type</span>
+            <select id="kind">
+              <option value="secret">Secret</option>
+              <option value="publishable">Publishable</option>
+            </select>
+          </label>
+          <label class="field grow">
+            <span>Label (optional)</span>
+            <input id="label" maxlength="100" placeholder="e.g. production backend" />
+          </label>
+          <button id="createButton" class="primary compact" type="submit">Generate key</button>
+        </form>
+
+        <div id="reveal" class="reveal" hidden>
+          <div class="reveal-head">
+            <strong>New key created</strong>
+            <button id="dismiss" class="ghost small" type="button">Dismiss</button>
+          </div>
+          <p class="warn">Copy this now. It will not be shown again.</p>
+          <div class="keyrow">
+            <code id="newKey"></code>
+            <button id="copyKey" class="ghost" type="button">Copy</button>
+          </div>
+        </div>
+
+        <div id="empty" class="empty" hidden>No API keys yet. Generate one above.</div>
+        <div class="table-wrap">
+          <table id="keyTable" hidden>
+            <thead>
+              <tr><th>Type</th><th>Label</th><th>Key</th><th>Created</th><th>Status</th><th></th></tr>
+            </thead>
+            <tbody id="keyRows"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div id="devView" hidden>
+      <div class="card">
+        <h1>Developers / Integrations</h1>
+        <p class="muted">Connect an external website to this Arc gateway: create invoices, verify payment status, and confirm signed webhooks. Snippets use this host and the active Arc network.</p>
+        <p class="muted" id="chainSummary">Loading chain…</p>
+      </div>
+
+      <div class="card">
+        <h2>Verify payment / invoice status</h2>
+        <p class="muted">Paste an invoice id (<code>inv_…</code>) or a payment transaction hash. Verification uses the admin session; your website should call <code>GET /v1/verify</code> with a secret key.</p>
+        <form id="verifyForm" class="create">
+          <label class="field grow">
+            <span>Invoice id or tx hash</span>
+            <input id="verifyQuery" maxlength="200" placeholder="inv_… or 0x…" />
+          </label>
+          <button id="verifyButton" class="primary compact" type="submit">Verify</button>
+        </form>
+        <div id="verifyResult" class="verify-result" hidden></div>
+      </div>
+
+      <div class="card">
+        <h2>Create an invoice (cURL)</h2>
+        <p class="muted">Call this from your backend with a secret key. Never put the secret key in a browser.</p>
+        <div class="snippet">
+          <button class="ghost small copy-snippet" type="button" data-target="snippetCurlCreate">Copy</button>
+          <pre id="snippetCurlCreate"></pre>
+        </div>
+        <h2>Create an invoice (JavaScript)</h2>
+        <div class="snippet">
+          <button class="ghost small copy-snippet" type="button" data-target="snippetJsCreate">Copy</button>
+          <pre id="snippetJsCreate"></pre>
+        </div>
+        <h2>Verify payment status</h2>
+        <p class="muted"><code>GET /v1/verify</code> accepts <code>invoice_id</code>, <code>tx_hash</code>, or <code>q</code>. You can also poll <code>GET /v1/invoices/:id</code>.</p>
+        <div class="snippet">
+          <button class="ghost small copy-snippet" type="button" data-target="snippetCurlVerify">Copy</button>
+          <pre id="snippetCurlVerify"></pre>
+        </div>
+        <div class="snippet">
+          <button class="ghost small copy-snippet" type="button" data-target="snippetJsVerify">Copy</button>
+          <pre id="snippetJsVerify"></pre>
+        </div>
+        <h2>Verify a signed webhook</h2>
+        <p class="muted">HMAC-SHA256 over <code>t.rawBody</code> with header <code>x-arcpay-signature: t=&lt;unix&gt;,v1=&lt;hex&gt;</code>. Reject stale timestamps.</p>
+        <div class="snippet">
+          <button class="ghost small copy-snippet" type="button" data-target="snippetJsWebhook">Copy</button>
+          <pre id="snippetJsWebhook"></pre>
         </div>
       </div>
 
-      <form id="createForm" class="create">
-        <label class="field">
-          <span>Type</span>
-          <select id="kind">
-            <option value="secret">Secret</option>
-            <option value="publishable">Publishable</option>
-          </select>
-        </label>
-        <label class="field grow">
-          <span>Label (optional)</span>
-          <input id="label" maxlength="100" placeholder="e.g. production backend" />
-        </label>
-        <button id="createButton" class="primary compact" type="submit">Generate key</button>
-      </form>
-
-      <div id="reveal" class="reveal" hidden>
-        <div class="reveal-head">
-          <strong>New key created</strong>
-          <button id="dismiss" class="ghost small" type="button">Dismiss</button>
+      <div class="card">
+        <h2>Webhook endpoint</h2>
+        <p class="muted">Register the HTTPS URL that should receive signed events. The signing secret is shown once. Send a test delivery after the endpoint is saved.</p>
+        <form id="webhookForm" class="create">
+          <label class="field grow">
+            <span>Endpoint URL</span>
+            <input id="webhookUrl" maxlength="2048" placeholder="https://shop.example.com/arcpay/webhook" />
+          </label>
+          <button id="webhookCreate" class="primary compact" type="submit">Add endpoint</button>
+        </form>
+        <div id="webhookReveal" class="reveal" hidden>
+          <div class="reveal-head">
+            <strong>Webhook secret</strong>
+            <button id="dismissWebhook" class="ghost small" type="button">Dismiss</button>
+          </div>
+          <p class="warn">Copy this now. It will not be shown again.</p>
+          <div class="keyrow">
+            <code id="newWebhookSecret"></code>
+            <button id="copyWebhookSecret" class="ghost" type="button">Copy</button>
+          </div>
         </div>
-        <p class="warn">Copy this now. It will not be shown again.</p>
-        <div class="keyrow">
-          <code id="newKey"></code>
-          <button id="copyKey" class="ghost" type="button">Copy</button>
+        <div class="create">
+          <button id="webhookTest" class="ghost" type="button">Send test event</button>
+        </div>
+        <div id="webhookEmpty" class="empty" hidden>No webhook endpoints yet.</div>
+        <div class="table-wrap">
+          <table id="webhookTable" hidden>
+            <thead>
+              <tr><th>URL</th><th>Status</th><th>Created</th></tr>
+            </thead>
+            <tbody id="webhookRows"></tbody>
+          </table>
+        </div>
+        <h2 style="margin-top:22px">Recent deliveries</h2>
+        <div id="deliveryEmpty" class="empty" hidden>No deliveries yet.</div>
+        <div class="table-wrap">
+          <table id="deliveryTable" hidden>
+            <thead>
+              <tr><th>Event</th><th>Status</th><th>Attempts</th><th>HTTP</th><th>When</th></tr>
+            </thead>
+            <tbody id="deliveryRows"></tbody>
+          </table>
         </div>
       </div>
 
-      <div id="empty" class="empty" hidden>No API keys yet. Generate one above.</div>
-      <div class="table-wrap">
-        <table id="keyTable" hidden>
-          <thead>
-            <tr><th>Type</th><th>Label</th><th>Key</th><th>Created</th><th>Status</th><th></th></tr>
-          </thead>
-          <tbody id="keyRows"></tbody>
-        </table>
-      </div>
     </div>
     <p class="foot">Logging out clears the admin session cookie. API keys stay active until revoked.</p>
   </section>
@@ -180,10 +296,9 @@
 
 <script>
 (function () {
-  var state = { enabled: false, authenticated: false };
+  var state = { enabled: false, authenticated: false, tab: 'keys', config: null, revealedKeyId: null };
 
   function el(id) { return document.getElementById(id); }
-
   function show(node) { node.hidden = false; }
   function hide(node) { node.hidden = true; }
 
@@ -192,7 +307,6 @@
     alert.textContent = message;
     show(alert);
   }
-
   function hideError() { hide(el('alert')); }
 
   async function api(path, options) {
@@ -215,41 +329,107 @@
     return data;
   }
 
+  function origin() { return window.location.origin; }
+
+  function fillSnippets() {
+    var base = origin();
+    el('snippetCurlCreate').textContent =
+      'curl -s ' + base + '/v1/invoices \\\n' +
+      '  -H "Authorization: Bearer $SECRET_KEY" \\\n' +
+      '  -H "Idempotency-Key: order-1234" \\\n' +
+      '  -H "content-type: application/json" \\\n' +
+      '  -d \'{"amount":"25.00","external_id":"order-1234","description":"Pro plan"}\'';
+    el('snippetJsCreate').textContent =
+      'const res = await fetch("' + base + '/v1/invoices", {\n' +
+      '  method: "POST",\n' +
+      '  headers: {\n' +
+      '    authorization: "Bearer " + process.env.SECRET_KEY,\n' +
+      '    "content-type": "application/json",\n' +
+      '    "idempotency-key": "order-1234",\n' +
+      '  },\n' +
+      '  body: JSON.stringify({ amount: "25.00", external_id: "order-1234" }),\n' +
+      '});\n' +
+      'const { invoice, checkout_url, client_secret } = await res.json();\n' +
+      '// Redirect the payer to checkout_url. Do not expose SECRET_KEY to the browser.';
+    el('snippetCurlVerify').textContent =
+      'curl -s "' + base + '/v1/verify?invoice_id=inv_..." \\\n' +
+      '  -H "Authorization: Bearer $SECRET_KEY"\n\n' +
+      'curl -s "' + base + '/v1/verify?tx_hash=0x..." \\\n' +
+      '  -H "Authorization: Bearer $SECRET_KEY"';
+    el('snippetJsVerify').textContent =
+      'const res = await fetch("' + base + '/v1/verify?invoice_id=" + invoiceId, {\n' +
+      '  headers: { authorization: "Bearer " + process.env.SECRET_KEY },\n' +
+      '});\n' +
+      'const result = await res.json();\n' +
+      'if (result.verified && result.invoice_paid) {\n' +
+      '  // invoice is paid or overpaid; for tx_hash lookups the payment is also confirmed/swept\n' +
+      '} else if (result.payment_confirmed && !result.invoice_paid) {\n' +
+      '  // this transfer confirmed, but the invoice is only partially paid\n' +
+      '}';
+    el('snippetJsWebhook').textContent =
+      'import { createHmac, timingSafeEqual } from "node:crypto";\n\n' +
+      'function verifyWebhook(rawBody, header, secret) {\n' +
+      '  const parts = Object.fromEntries(header.split(",").map((p) => p.split("=")));\n' +
+      '  const timestamp = Number(parts.t);\n' +
+      '  if (!Number.isFinite(timestamp) || Math.abs(Date.now() / 1000 - timestamp) > 300) return false;\n' +
+      '  const expected = "t=" + timestamp + ",v1=" + createHmac("sha256", secret).update(timestamp + "." + rawBody).digest("hex");\n' +
+      '  const a = Buffer.from(expected);\n' +
+      '  const b = Buffer.from("t=" + timestamp + ",v1=" + parts.v1);\n' +
+      '  return a.length === b.length && timingSafeEqual(a, b);\n' +
+      '}';
+  }
+
   async function loadOverview() {
     try {
       var cfg = await api('/v1/config');
+      state.config = cfg;
       el('networkBadge').textContent = cfg.network;
       el('modeBadge').textContent = cfg.mode;
-    } catch (error) {
-      /* non-fatal */
+      var chain = (cfg.chains && cfg.chains[0]) || cfg.hub;
+      if (chain) {
+        el('chainSummary').textContent = chain.name + ' · chain id ' + chain.chainId +
+          (chain.usdc ? ' · USDC ' + chain.usdc : '') +
+          '. Gas on Arc is paid in USDC.';
+      }
+    } catch (error) { /* non-fatal */ }
+  }
+
+  function setTab(tab) {
+    state.tab = tab;
+    el('tabKeys').classList.toggle('active', tab === 'keys');
+    el('tabDev').classList.toggle('active', tab === 'dev');
+    if (tab === 'dev') {
+      hide(el('keysView'));
+      show(el('devView'));
+      fillSnippets();
+      loadWebhooks();
+      history.replaceState(null, '', '/developers');
+    } else {
+      show(el('keysView'));
+      hide(el('devView'));
+      history.replaceState(null, '', '/settings');
     }
   }
 
   function renderRow(key) {
     var tr = document.createElement('tr');
-
     var tdKind = document.createElement('td');
     var pill = document.createElement('span');
     pill.className = 'pill ' + key.kind;
     pill.textContent = key.kind;
     tdKind.appendChild(pill);
-
     var tdLabel = document.createElement('td');
     tdLabel.textContent = key.label || '—';
-
     var tdPrefix = document.createElement('td');
     var prefix = document.createElement('code');
     prefix.textContent = key.key_prefix ? key.key_prefix + '...' : '—';
     tdPrefix.appendChild(prefix);
-
     var tdCreated = document.createElement('td');
     tdCreated.textContent = key.created_at ? new Date(key.created_at).toLocaleString() : '—';
-
     var tdStatus = document.createElement('td');
     var revoked = Boolean(key.revoked_at);
     tdStatus.className = revoked ? 'status-revoked' : 'status-active';
     tdStatus.textContent = revoked ? 'revoked' : 'active';
-
     var tdActions = document.createElement('td');
     if (!revoked) {
       var button = document.createElement('button');
@@ -259,7 +439,6 @@
       button.addEventListener('click', function () { revokeKey(key.id, button); });
       tdActions.appendChild(button);
     }
-
     tr.appendChild(tdKind);
     tr.appendChild(tdLabel);
     tr.appendChild(tdPrefix);
@@ -290,9 +469,71 @@
     button.disabled = true;
     try {
       await api('/v1/admin/keys/' + encodeURIComponent(id) + '/revoke', { method: 'POST' });
+      if (state.revealedKeyId === id) {
+        el('newKey').textContent = '';
+        state.revealedKeyId = null;
+        hide(el('reveal'));
+      }
       await loadKeys();
     } catch (error) {
       button.disabled = false;
+      showError(error.message);
+    }
+  }
+
+  async function loadWebhooks() {
+    try {
+      var endpoints = await api('/v1/admin/webhooks/endpoints');
+      var rows = endpoints.data || [];
+      var tbody = el('webhookRows');
+      tbody.textContent = '';
+      if (rows.length === 0) {
+        show(el('webhookEmpty'));
+        hide(el('webhookTable'));
+      } else {
+        hide(el('webhookEmpty'));
+        show(el('webhookTable'));
+      }
+      rows.forEach(function (endpoint) {
+        var tr = document.createElement('tr');
+        var tdUrl = document.createElement('td');
+        tdUrl.textContent = endpoint.url;
+        var tdStatus = document.createElement('td');
+        tdStatus.className = endpoint.enabled ? 'status-active' : 'status-revoked';
+        tdStatus.textContent = endpoint.enabled ? 'enabled' : 'disabled';
+        var tdCreated = document.createElement('td');
+        tdCreated.textContent = endpoint.created_at ? new Date(endpoint.created_at).toLocaleString() : '—';
+        tr.appendChild(tdUrl);
+        tr.appendChild(tdStatus);
+        tr.appendChild(tdCreated);
+        tbody.appendChild(tr);
+      });
+
+      var deliveries = await api('/v1/admin/webhooks/deliveries?limit=20');
+      var drows = deliveries.data || [];
+      var dbody = el('deliveryRows');
+      dbody.textContent = '';
+      if (drows.length === 0) {
+        show(el('deliveryEmpty'));
+        hide(el('deliveryTable'));
+      } else {
+        hide(el('deliveryEmpty'));
+        show(el('deliveryTable'));
+      }
+      drows.forEach(function (row) {
+        var tr = document.createElement('tr');
+        ['event_type', 'status', 'attempts', 'last_http_status'].forEach(function (field) {
+          var td = document.createElement('td');
+          td.textContent = row[field] == null ? '—' : String(row[field]);
+          tr.appendChild(td);
+        });
+        var tdWhen = document.createElement('td');
+        tdWhen.textContent = row.created_at ? new Date(row.created_at).toLocaleString() : '—';
+        tr.appendChild(tdWhen);
+        dbody.appendChild(tr);
+      });
+    } catch (error) {
+      if (error.status === 401) return requireLogin();
       showError(error.message);
     }
   }
@@ -310,6 +551,8 @@
       if (error.status === 401) return requireLogin();
       showError(error.message);
     }
+    var wantDev = location.pathname === '/developers' || location.hash === '#developers';
+    setTab(wantDev ? 'dev' : 'keys');
   }
 
   function requireLogin() {
@@ -348,6 +591,7 @@
       var created = await api('/v1/admin/keys', { method: 'POST', body: body });
       el('newKey').textContent = created.key;
       el('copyKey').textContent = 'Copy';
+      state.revealedKeyId = created.api_key && created.api_key.id;
       show(el('reveal'));
       el('label').value = '';
       await loadKeys();
@@ -378,6 +622,96 @@
     hide(el('reveal'));
   });
 
+  el('tabKeys').addEventListener('click', function () { setTab('keys'); });
+  el('tabDev').addEventListener('click', function () { setTab('dev'); });
+
+  el('verifyForm').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    hideError();
+    var query = el('verifyQuery').value.trim();
+    var box = el('verifyResult');
+    if (!query) return;
+    el('verifyButton').disabled = true;
+    try {
+      var result = await api('/v1/admin/verify?q=' + encodeURIComponent(query));
+      box.hidden = false;
+      box.className = 'verify-result ' + (result.verified ? 'okbox' : 'alert');
+      if (!result.match) {
+        box.textContent = 'No invoice or payment matched that id or hash.';
+      } else {
+        var inv = result.invoice || {};
+        var paidCopy = result.verified
+          ? 'Verified paid. '
+          : (result.payment_confirmed ? 'Payment confirmed, invoice not fully paid. ' : 'Not paid yet. ');
+        box.textContent = paidCopy +
+          'Invoice ' + (inv.id || '—') + ' is ' + (inv.status || 'unknown') +
+          ', amount ' + (inv.amount || '—') + ' USDC, paid ' + (inv.amount_paid || '0') +
+          (inv.payment_tx_hash ? ', tx ' + inv.payment_tx_hash : '') + '.';
+      }
+    } catch (error) {
+      if (error.status === 401) return requireLogin();
+      showError(error.message);
+    } finally {
+      el('verifyButton').disabled = false;
+    }
+  });
+
+  el('webhookForm').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    hideError();
+    el('webhookCreate').disabled = true;
+    try {
+      var created = await api('/v1/admin/webhooks/endpoints', { method: 'POST', body: { url: el('webhookUrl').value.trim() } });
+      el('newWebhookSecret').textContent = created.endpoint.secret;
+      show(el('webhookReveal'));
+      el('webhookUrl').value = '';
+      await loadWebhooks();
+    } catch (error) {
+      if (error.status === 401) return requireLogin();
+      showError(error.message);
+    } finally {
+      el('webhookCreate').disabled = false;
+    }
+  });
+
+  el('copyWebhookSecret').addEventListener('click', async function () {
+    try {
+      await navigator.clipboard.writeText(el('newWebhookSecret').textContent);
+      el('copyWebhookSecret').textContent = 'Copied';
+      setTimeout(function () { el('copyWebhookSecret').textContent = 'Copy'; }, 1600);
+    } catch (error) { /* ignore */ }
+  });
+
+  el('dismissWebhook').addEventListener('click', function () {
+    el('newWebhookSecret').textContent = '';
+    hide(el('webhookReveal'));
+  });
+
+  el('webhookTest').addEventListener('click', async function () {
+    hideError();
+    el('webhookTest').disabled = true;
+    try {
+      await api('/v1/admin/webhooks/test', { method: 'POST' });
+      await loadWebhooks();
+    } catch (error) {
+      if (error.status === 401) return requireLogin();
+      showError(error.message);
+    } finally {
+      el('webhookTest').disabled = false;
+    }
+  });
+
+  document.querySelectorAll('.copy-snippet').forEach(function (button) {
+    button.addEventListener('click', async function () {
+      var target = document.getElementById(button.getAttribute('data-target'));
+      try {
+        await navigator.clipboard.writeText(target.textContent);
+        button.textContent = 'Copied';
+        setTimeout(function () { button.textContent = 'Copy'; }, 1400);
+      } catch (error) { /* ignore */ }
+    });
+  });
+
   el('logout').addEventListener('click', async function () {
     try { await api('/v1/admin/logout', { method: 'POST' }); } catch (error) { /* ignore */ }
     location.reload();
@@ -392,7 +726,6 @@
       showError(error.message);
       return;
     }
-
     if (!state.enabled) {
       hide(el('loginCard'));
       show(el('disabledCard'));

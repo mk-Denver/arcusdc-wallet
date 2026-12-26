@@ -1,0 +1,533 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>USDC wallet</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b0f1a;
+    --card: #121826;
+    --muted: #8b94a7;
+    --line: #1f2837;
+    --accent: #5b8cff;
+    --ok: #2ecc71;
+    --warn: #f5a623;
+    --bad: #ff5c6c;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    padding: 28px 18px 64px;
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: radial-gradient(1200px 600px at 50% -10%, #14203a, var(--bg));
+    color: #e8ecf5;
+  }
+  .shell { width: 100%; max-width: 720px; margin: 0 auto; }
+  .topbar { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; letter-spacing: .02em; color: var(--muted); font-size: 13px; text-transform: uppercase; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 12px var(--accent); }
+  .badges { display: flex; gap: 6px; margin-left: auto; }
+  .badge { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; text-transform: uppercase; letter-spacing: .06em; }
+  .nav { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 18px; }
+  .nav a, .nav .tab, .tab {
+    text-decoration: none;
+    border: 1px solid var(--line);
+    background: transparent;
+    color: #e8ecf5;
+    border-radius: 10px;
+    padding: 8px 12px;
+    font-size: 13px;
+  }
+  .nav a.active, .tab.active { border-color: var(--accent); background: rgba(91,140,255,.12); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 24px; box-shadow: 0 24px 60px rgba(0,0,0,.5); margin-bottom: 16px; }
+  .card.narrow { max-width: 440px; margin: 8vh auto 0; }
+  h1 { font-size: 20px; margin: 0 0 6px; }
+  h2 { font-size: 16px; margin: 0 0 8px; }
+  .muted { color: var(--muted); font-size: 13px; margin: 0 0 16px; line-height: 1.5; }
+  .balance { font-size: 44px; font-weight: 700; letter-spacing: -.03em; margin: 8px 0 4px; }
+  .balance small { font-size: 16px; color: var(--muted); font-weight: 500; margin-left: 8px; }
+  .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 18px; }
+  .field { display: flex; flex-direction: column; gap: 7px; margin-bottom: 14px; }
+  .field span { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+  input, textarea {
+    width: 100%;
+    background: #0c1220;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    color: #e8ecf5;
+    padding: 11px 12px;
+    font-size: 14px;
+    outline: none;
+  }
+  input:focus, textarea:focus { border-color: var(--accent); }
+  button {
+    cursor: pointer;
+    border: 1px solid var(--line);
+    background: #0c1220;
+    color: #e8ecf5;
+    border-radius: 10px;
+    padding: 10px 14px;
+    font-size: 13px;
+    font-weight: 500;
+  }
+  button:hover { border-color: var(--accent); }
+  button:disabled { opacity: .55; cursor: not-allowed; }
+  .primary { width: 100%; background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; padding: 13px; }
+  .ghost { background: transparent; }
+  .alert { border: 1px solid rgba(255,92,108,.5); background: rgba(255,92,108,.08); color: #ffd3d8; border-radius: 12px; padding: 12px 14px; margin-bottom: 16px; font-size: 13px; }
+  .okbox { border: 1px solid rgba(46,204,113,.4); background: rgba(46,204,113,.08); color: #d4ffe6; border-radius: 12px; padding: 12px 14px; margin-top: 12px; font-size: 13px; }
+  .qr { display: block; margin: 8px auto 14px; width: 220px; height: 220px; border-radius: 14px; background: #fff; padding: 10px; }
+  .addr { display: flex; gap: 8px; align-items: center; }
+  .addr code { flex: 1; font-size: 12px; background: #0c1220; border: 1px solid var(--line); border-radius: 10px; padding: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .row:last-child { border-bottom: none; }
+  .row-main { min-width: 0; flex: 1 1 auto; }
+  .amt.in { color: var(--ok); }
+  .amt.out { color: #ffd3d8; }
+  .meta { color: var(--muted); font-size: 12px; margin-top: 4px; overflow-wrap: anywhere; }
+  .pill { display: inline-flex; align-items: center; height: 22px; font-size: 11px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); text-transform: uppercase; letter-spacing: .05em; white-space: nowrap; flex: 0 0 auto; }
+  .amt { white-space: nowrap; flex: 0 0 auto; padding-top: 1px; }
+  .empty { color: var(--muted); font-size: 13px; border: 1px dashed var(--line); border-radius: 12px; padding: 22px; text-align: center; }
+  .quote { color: var(--muted); font-size: 13px; margin: 0 0 12px; }
+  [hidden] { display: none !important; }
+  @media (max-width: 640px) {
+    body { padding-left: 14px; padding-right: 14px; }
+    .card { padding: 18px; }
+    .balance { font-size: 36px; }
+    .badges { display: none; }
+    .actions { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<main class="shell">
+  <header class="topbar">
+    <div class="brand"><span class="dot"></span> USDC wallet</div>
+    <div class="badges">
+      <span id="networkBadge" class="badge">network</span>
+      <span id="modeBadge" class="badge">mode</span>
+    </div>
+    <button id="logout" class="ghost" type="button" hidden>Log out</button>
+  </header>
+
+  <div id="alert" class="alert" hidden></div>
+
+  <section id="loginCard" class="card narrow" hidden>
+    <h1>Unlock wallet</h1>
+    <p class="muted">Enter the admin password to see your balance, receive address, and send USDC.</p>
+    <form id="loginForm">
+      <label class="field">
+        <span>Admin password</span>
+        <input id="password" type="password" autocomplete="current-password" required />
+      </label>
+      <button id="loginButton" class="primary" type="submit">Unlock</button>
+    </form>
+  </section>
+
+  <section id="disabledCard" class="card narrow" hidden>
+    <h1>Wallet locked</h1>
+    <p class="muted">Set <code>ADMIN_PASSWORD</code> (8 or more characters) in the environment, restart, then reload this page.</p>
+  </section>
+
+  <section id="panel" hidden>
+    <nav class="nav" aria-label="Wallet sections">
+      <button id="navWallet" class="tab active" type="button">Wallet</button>
+      <button id="navPayments" class="tab" type="button">Payments</button>
+      <a href="/developers">Developers</a>
+      <a href="/settings">API keys</a>
+    </nav>
+
+    <div id="homeView">
+      <div class="card">
+        <p class="muted" id="chainLine">Arc · USDC</p>
+        <div class="balance"><span id="balance">0</span><small>USDC</small></div>
+        <p class="muted" id="addressHint">Receive address loads after unlock.</p>
+        <div class="actions">
+          <button id="openReceive" class="primary" type="button">Receive</button>
+          <button id="openSend" type="button">Send</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Activity</h2>
+        <p class="muted">Incoming receives, invoice settlements, and outgoing sends.</p>
+        <div id="activityEmpty" class="empty">No activity yet. Receive USDC or create a payment request.</div>
+        <div id="activityList"></div>
+      </div>
+    </div>
+
+    <div id="receiveView" hidden>
+      <div class="card">
+        <h1>Receive USDC</h1>
+        <p class="muted">Share this address on the active Arc network. Anyone can send USDC here.</p>
+        <img id="qr" class="qr" alt="Wallet receive QR code" />
+        <div class="addr">
+          <code id="receiveAddress"></code>
+          <button id="copyAddress" class="ghost" type="button">Copy</button>
+        </div>
+        <form id="simReceiveForm" hidden style="margin-top:18px">
+          <label class="field">
+            <span>Simulate incoming USDC</span>
+            <input id="simAmount" inputmode="decimal" placeholder="10.00" />
+          </label>
+          <button class="primary" type="submit">Credit simulated balance</button>
+        </form>
+        <div id="receiveOk" class="okbox" hidden></div>
+        <div style="margin-top:14px">
+          <button id="closeReceive" class="ghost" type="button">Back to wallet</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="sendView" hidden>
+      <div class="card">
+        <h1>Send USDC</h1>
+        <p class="muted" id="sendHint">Send USDC on Arc. Gas is paid in USDC from this same balance.</p>
+        <form id="sendForm">
+          <label class="field">
+            <span>Recipient address</span>
+            <input id="sendTo" maxlength="42" placeholder="0x…" required />
+          </label>
+          <label class="field">
+            <span>Amount (USDC)</span>
+            <input id="sendAmount" inputmode="decimal" placeholder="1.00" required />
+          </label>
+          <label class="field">
+            <span>Memo (optional)</span>
+            <input id="sendMemo" maxlength="200" placeholder="Rent, invoice, note" />
+          </label>
+          <p id="quoteLine" class="quote" hidden></p>
+          <button id="sendButton" class="primary" type="submit">Review and send</button>
+        </form>
+        <div id="sendOk" class="okbox" hidden></div>
+        <div style="margin-top:14px">
+          <button id="closeSend" class="ghost" type="button">Back to wallet</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="paymentsView" hidden>
+      <div class="card">
+        <h1>Payment requests</h1>
+        <p class="muted">Create an invoice for a website or customer, then track it until it is paid. External sites use an API key from Developers.</p>
+        <form id="invoiceForm">
+          <label class="field">
+            <span>Amount (USDC)</span>
+            <input id="invoiceAmount" inputmode="decimal" placeholder="25.00" required />
+          </label>
+          <label class="field">
+            <span>Description</span>
+            <input id="invoiceDesc" maxlength="500" placeholder="Order 1234" />
+          </label>
+          <button class="primary" type="submit">Create payment request</button>
+        </form>
+        <div id="invoiceReveal" class="okbox" hidden>
+          Checkout link: <a id="checkoutLink" href="#" target="_blank" rel="noreferrer"></a>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Recent invoices</h2>
+        <div id="invoiceEmpty" class="empty">No payment requests yet.</div>
+        <div id="invoiceList"></div>
+      </div>
+    </div>
+  </section>
+</main>
+<script>
+(function () {
+  var state = { overview: null };
+
+  function el(id) { return document.getElementById(id); }
+  function show(node) { node.hidden = false; }
+  function hide(node) { node.hidden = true; }
+  function showError(message) {
+    el('alert').textContent = message;
+    show(el('alert'));
+  }
+  function hideError() { hide(el('alert')); }
+
+  async function api(path, options) {
+    options = options || {};
+    var headers = Object.assign({ accept: 'application/json' }, options.headers || {});
+    if (options.body) headers['content-type'] = 'application/json';
+    var res = await fetch(path, {
+      method: options.method || 'GET',
+      headers: headers,
+      credentials: 'same-origin',
+      body: options.body ? JSON.stringify(options.body) : undefined,
+    });
+    var data = null;
+    try { data = await res.json(); } catch (error) { data = null; }
+    if (!res.ok) {
+      var err = new Error((data && data.error && data.error.message) || ('Request failed (' + res.status + ')'));
+      err.status = res.status;
+      throw err;
+    }
+    return data;
+  }
+
+  function setView(name) {
+    hide(el('homeView'));
+    hide(el('receiveView'));
+    hide(el('sendView'));
+    hide(el('paymentsView'));
+    el('navWallet').classList.toggle('active', name !== 'payments');
+    el('navPayments').classList.toggle('active', name === 'payments');
+    if (name === 'receive') show(el('receiveView'));
+    else if (name === 'send') show(el('sendView'));
+    else if (name === 'payments') show(el('paymentsView'));
+    else show(el('homeView'));
+  }
+
+  function formatBalance(value) {
+    var n = Number(value);
+    if (!Number.isFinite(n)) return value;
+    return n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 6 });
+  }
+
+  function shortAddr(value) {
+    if (!value || typeof value !== 'string') return value;
+    if (value.indexOf('0x') === 0 && value.length > 16) return value.slice(0, 8) + '…' + value.slice(-4);
+    return value;
+  }
+
+  function renderActivity(rows) {
+    var list = el('activityList');
+    list.innerHTML = '';
+    if (!rows || !rows.length) {
+      show(el('activityEmpty'));
+      return;
+    }
+    hide(el('activityEmpty'));
+    rows.forEach(function (row) {
+      var item = document.createElement('div');
+      item.className = 'row';
+      var left = document.createElement('div');
+      left.className = 'row-main';
+      var title = document.createElement('div');
+      title.textContent = row.kind === 'invoice' ? 'Invoice payment' : (row.direction === 'in' ? 'Received' : 'Sent');
+      var meta = document.createElement('div');
+      meta.className = 'meta';
+      meta.textContent = (row.memo || shortAddr(row.counterparty) || row.invoice_id || row.status) +
+        (row.created_at ? ' · ' + new Date(row.created_at).toLocaleString() : '');
+      left.appendChild(title);
+      left.appendChild(meta);
+      var amt = document.createElement('div');
+      amt.className = 'amt ' + row.direction;
+      amt.textContent = (row.direction === 'in' ? '+' : '−') + row.amount + ' USDC';
+      item.appendChild(left);
+      item.appendChild(amt);
+      list.appendChild(item);
+    });
+  }
+
+  function renderInvoices(rows) {
+    var list = el('invoiceList');
+    list.innerHTML = '';
+    if (!rows || !rows.length) {
+      show(el('invoiceEmpty'));
+      return;
+    }
+    hide(el('invoiceEmpty'));
+    rows.forEach(function (invoice) {
+      var item = document.createElement('div');
+      item.className = 'row';
+      var left = document.createElement('div');
+      left.className = 'row-main';
+      var title = document.createElement('div');
+      title.textContent = (invoice.description || 'Payment request') + ' · ' + invoice.amount + ' USDC';
+      var meta = document.createElement('div');
+      meta.className = 'meta';
+      meta.textContent = invoice.id + ' · paid ' + invoice.amount_paid + ' · ' + shortAddr(invoice.deposit_address || '');
+      left.appendChild(title);
+      left.appendChild(meta);
+      var pill = document.createElement('span');
+      pill.className = 'pill';
+      pill.textContent = invoice.status;
+      item.appendChild(left);
+      item.appendChild(pill);
+      list.appendChild(item);
+    });
+  }
+
+  function renderOverview(data) {
+    state.overview = data;
+    el('networkBadge').textContent = data.network;
+    el('modeBadge').textContent = data.mode;
+    el('balance').textContent = formatBalance(data.balance);
+    el('chainLine').textContent = data.chain + ' · chain id ' + data.chain_id;
+    el('addressHint').textContent = data.address;
+    el('receiveAddress').textContent = data.address;
+    el('qr').src = data.qr_png_data_url;
+    el('openSend').disabled = !data.can_send;
+    el('sendHint').textContent = data.can_send
+      ? (data.simulate
+        ? 'Simulate mode records the send locally and does not broadcast a transaction.'
+        : 'Send USDC on Arc. Gas is paid in USDC from this same balance.')
+      : (data.send_disabled_reason || 'Sending is disabled.');
+    if (data.simulate) show(el('simReceiveForm'));
+    else hide(el('simReceiveForm'));
+    renderActivity(data.activity || []);
+    renderInvoices(data.invoices || []);
+  }
+
+  async function loadWallet() {
+    var data = await api('/v1/admin/wallet');
+    renderOverview(data);
+  }
+
+  function requireLogin() {
+    hide(el('panel'));
+    hide(el('logout'));
+    hide(el('disabledCard'));
+    show(el('loginCard'));
+  }
+
+  async function boot() {
+    hideError();
+    try {
+      var cfg = await api('/v1/config');
+      el('networkBadge').textContent = cfg.network;
+      el('modeBadge').textContent = cfg.mode;
+    } catch (error) { /* non-fatal */ }
+    try {
+      var session = await api('/v1/admin/session');
+      if (!session.enabled) {
+        hide(el('loginCard'));
+        hide(el('panel'));
+        show(el('disabledCard'));
+        return;
+      }
+      if (!session.authenticated) return requireLogin();
+      hide(el('loginCard'));
+      hide(el('disabledCard'));
+      show(el('panel'));
+      show(el('logout'));
+      await loadWallet();
+      if (location.hash === '#payments') setView('payments');
+    } catch (error) {
+      if (error.status === 401) return requireLogin();
+      showError(error.message);
+    }
+  }
+
+  el('loginForm').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    hideError();
+    el('loginButton').disabled = true;
+    try {
+      await api('/v1/admin/login', { method: 'POST', body: { password: el('password').value } });
+      el('password').value = '';
+      hide(el('loginCard'));
+      show(el('panel'));
+      show(el('logout'));
+      await loadWallet();
+    } catch (error) {
+      showError(error.message);
+    } finally {
+      el('loginButton').disabled = false;
+    }
+  });
+
+  el('logout').addEventListener('click', async function () {
+    await api('/v1/admin/logout', { method: 'POST' });
+    requireLogin();
+  });
+
+  el('openReceive').addEventListener('click', function () { hideError(); hide(el('receiveOk')); setView('receive'); });
+  el('openSend').addEventListener('click', function () { hideError(); hide(el('sendOk')); setView('send'); });
+  el('closeReceive').addEventListener('click', function () { setView('home'); history.replaceState(null, '', '/'); });
+  el('closeSend').addEventListener('click', function () { setView('home'); history.replaceState(null, '', '/'); });
+  el('navWallet').addEventListener('click', function () {
+    setView('home');
+    history.replaceState(null, '', '/');
+  });
+  el('navPayments').addEventListener('click', function () {
+    setView('payments');
+    history.replaceState(null, '', '/#payments');
+  });
+
+  el('copyAddress').addEventListener('click', async function () {
+    try {
+      await navigator.clipboard.writeText(el('receiveAddress').textContent);
+      el('copyAddress').textContent = 'Copied';
+      setTimeout(function () { el('copyAddress').textContent = 'Copy'; }, 1400);
+    } catch (error) {
+      showError('Could not copy the address');
+    }
+  });
+
+  el('simReceiveForm').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    hideError();
+    try {
+      var credited = await api('/v1/admin/wallet/simulate-receive', { method: 'POST', body: { amount: el('simAmount').value } });
+      el('simAmount').value = '';
+      await loadWallet();
+      el('receiveOk').textContent = 'Received ' + credited.transfer.amount + ' USDC. New balance is on the wallet home.';
+      show(el('receiveOk'));
+    } catch (error) {
+      if (error.status === 401) return requireLogin();
+      showError(error.message);
+    }
+  });
+
+  el('sendForm').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    hideError();
+    hide(el('sendOk'));
+    var button = el('sendButton');
+    button.disabled = true;
+    try {
+      var quote = await api('/v1/admin/wallet/quote?to=' + encodeURIComponent(el('sendTo').value.trim()) +
+        '&amount=' + encodeURIComponent(el('sendAmount').value.trim()));
+      el('quoteLine').hidden = false;
+      el('quoteLine').textContent = 'Amount ' + quote.amount + ' USDC · fee ' + quote.fee + ' USDC · total ' + quote.total + ' USDC';
+      if (!window.confirm('Send ' + quote.amount + ' USDC to ' + quote.to + '?')) return;
+      var result = await api('/v1/admin/wallet/send', {
+        method: 'POST',
+        body: { to: el('sendTo').value.trim(), amount: el('sendAmount').value.trim(), memo: el('sendMemo').value.trim() },
+      });
+      el('sendOk').textContent = 'Sent ' + result.transfer.amount + ' USDC. Status: ' + result.transfer.status +
+        (result.transfer.tx_hash ? ' · ' + result.transfer.tx_hash : '');
+      show(el('sendOk'));
+      el('sendAmount').value = '';
+      await loadWallet();
+    } catch (error) {
+      if (error.status === 401) return requireLogin();
+      showError(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  el('invoiceForm').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    hideError();
+    try {
+      var created = await api('/v1/admin/invoices', {
+        method: 'POST',
+        body: { amount: el('invoiceAmount').value.trim(), description: el('invoiceDesc').value.trim() },
+      });
+      el('checkoutLink').href = created.checkout_url;
+      el('checkoutLink').textContent = created.checkout_url;
+      show(el('invoiceReveal'));
+      el('invoiceAmount').value = '';
+      await loadWallet();
+    } catch (error) {
+      if (error.status === 401) return requireLogin();
+      showError(error.message);
+    }
+  });
+
+  boot();
+  setInterval(function () {
+    if (!el('panel').hidden) loadWallet().catch(function () {});
+  }, 8000);
+})();
+</script>
+</body>
+</html>

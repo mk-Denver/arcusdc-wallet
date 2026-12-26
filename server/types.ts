@@ -1,6 +1,7 @@
 export type InvoiceStatus = 'open' | 'paid' | 'overpaid' | 'underpaid' | 'expired' | 'cancelled'
-export type PaymentStatus = 'detected' | 'confirmed' | 'sweeping' | 'swept' | 'sweep_failed'
-export type SweepStatus = 'pending' | 'processing' | 'submitted' | 'completed' | 'failed'
+/** Payment/sweep rows keep chain_id so another EVM chain can be added without a schema rewrite. */
+export type PaymentStatus = 'detected' | 'confirmed' | 'sweeping' | 'swept' | 'sweep_failed' | 'unmatched'
+export type SweepStatus = 'pending' | 'processing' | 'submitted' | 'completed' | 'failed' | 'legacy_hold'
 export type ApiKeyKind = 'secret' | 'publishable'
 
 export interface InvoiceRow {
@@ -23,6 +24,7 @@ export interface InvoiceRow {
   payment_tx_hash: string | null
   expires_at: string | Date
   paid_at: string | Date | null
+  cancelled_at: string | Date | null
   created_at: string | Date
   updated_at: string | Date
 }
@@ -41,6 +43,7 @@ export interface PaymentRow {
   confirmations: number
   detected_at: string | Date
   confirmed_at: string | Date | null
+  swept_block_number: string | number | bigint | null
 }
 
 export interface SweepRow {
@@ -51,6 +54,7 @@ export interface SweepRow {
   status: SweepStatus
   tx_hashes: string[]
   error: string | null
+  block_number: string | number | bigint | null
   created_at: string | Date
   updated_at: string | Date
 }

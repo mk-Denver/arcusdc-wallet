@@ -1,33 +1,52 @@
 # arcusdc-wallet
 
-A self-hosted **USDC payment gateway on Arc**. Accept USDC from **any supported chain**
-without making the payer choose a chain, create invoices, and validate payment from your
-own backend with signed webhooks or polling.
+A self-hosted **USDC wallet on Arc**, in the same spirit as a Blink Bitcoin wallet:
+open the app, see your balance, receive to your address, and send. You can also
+create an API key and plug this wallet into a website to accept payments and
+track each invoice until it is paid.
 
-- **Chain-agnostic pay-in.** Every invoice gets one deterministic deposit address. The same
-  address works on Ethereum, Base, Arbitrum, OP, Polygon, Avalanche and Arc testnet/mainnet.
-  A background watcher detects the USDC transfer, waits for confirmations, and credits the invoice.
-- **Invoices + checkout.** Create an invoice server-side, get a `client_secret` and a hosted
-  checkout URL. Works for web (redirect/iframe) and mobile (in-app browser + deep link).
-- **Payment validation.** HMAC-signed webhooks with retries and replay protection, plus a
-  status endpoint for polling.
-- **Self-hosted.** One `docker compose up`. Postgres for state, operator key in the environment,
+- **Wallet home.** `/` shows USDC balance, a receive address + QR, a send form, and activity.
+- **Merchant API.** Generate secret/publishable keys, create invoices, host checkout, and
+  follow payment status with signed webhooks or polling.
+- **Arc pay-in.** Every invoice gets one deterministic deposit address on Arc.
+  A background watcher detects the USDC transfer, waits for confirmations, and
+  credits the invoice. Switch networks with `PAYMENTS_NETWORK=testnet|mainnet`.
+- **Self-hosted.** One `docker compose up`. Postgres for state, keys in the environment,
   no third-party custody.
-- **switchable network.** `PAYMENTS_NETWORK=testnet|mainnet` and `PAYMENTS_MODE=simulate|live`.
+- **Switchable network and mode.** `PAYMENTS_NETWORK=testnet|mainnet` and `PAYMENTS_MODE=simulate|live`.
 
 > Testnet/demo first. Live settlement moves real funds — read the security notes before mainnet.
+
+## Networks
+
+| | Arc Testnet | Arc Mainnet |
+| --- | --- | --- |
+| `PAYMENTS_NETWORK` | `testnet` (default) | `mainnet` |
+| Chain ID | `5042002` | `5042` |
+| Default RPC | `https://rpc.testnet.arc.io` | `https://rpc.mainnet.arc.io` |
+| USDC ERC-20 | `0x3600000000000000000000000000000000000000` | same |
+
+On Arc, **USDC is the native gas token**. The native balance uses 18 decimals
+(`eth_getBalance`); the ERC-20 interface at `0x3600…0000` uses 6 decimals. Both
+share one underlying balance. The protocol enforces a **20 gwei** minimum
+`maxFeePerGas`; this gateway floors fee quotes using the chain registry
+(`server/chains.ts`) rather than scattering those constants through business logic.
+
+Only Arc is registered today. The schema, payment records, webhooks, and RPC
+helpers still carry a chain id / chain key so another EVM network can be added
+later (see [Adding another chain](#adding-another-chain)).
 
 ## Architecture
 
 ```
-payer ──USDC──▶ per-invoice deposit address (same on every chain)
+payer ──USDC──▶ per-invoice deposit address (Arc)
                       │
               watcher (USDC Transfer logs, N confirmations)
                       │
                 invoice paid ──▶ webhook + pollable status
                       │
               settlement worker (live):
-              factory.sweep ─▶ hub ─▶ operator ─▶ CCTP burn ─▶ attestation ─▶ mint to Arc treasury
+              factory.sweep ─▶ hub ─▶ treasury
 ```
 
 In `PAYMENTS_MODE=simulate` the deposit detection and settlement are simulated (no key, no chain
@@ -42,9 +61,15 @@ cp .env.example .env
 docker compose up --build
 ```
 
-Open `http://localhost:8787/settings`, log in with your admin password, and generate a
+Open `http://localhost:8787`, log in with your admin password, and use the wallet:
+balance, **Receive**, and **Send**. Open **Developers** or `/settings` to generate a
 **secret** key (server-side) and a **publishable** key (browser/mobile). Each key is shown in
 plaintext exactly once. Use the secret key in the curl examples below.
+
+In `PAYMENTS_MODE=simulate` the wallet keeps a local ledger so you can receive, send, and
+settle invoices without broadcasting. Live sends need `WALLET_PRIVATE_KEY` (or
+`OPERATOR_PRIVATE_KEY`) to control `ARC_TREASURY_ADDRESS`. On Arc, gas is USDC from that
+same balance.
 
 Prefer env bootstrap keys? Set `SECRET_KEY` / `PUBLISHABLE_KEY`; they are inserted on startup
 and also listed on the settings page.
@@ -58,14 +83,16 @@ bun run migrate
 bun run dev               # http://localhost:8787
 ```
 
-## Manage API keys (hosted wallet settings)
+## Wallet and API keys
 
-`/settings` is protected by `ADMIN_PASSWORD` (unset disables the page):
+`/` is the wallet. `/settings` and `/developers` manage API keys and integrations.
+All three are protected by `ADMIN_PASSWORD` (unset locks the UI).
 
 - Create multiple labeled **secret** and **publishable** keys.
 - Keys are stored as SHA-256 hashes and shown in plaintext only once.
 - Revoke a key at any time; its next API call returns `401`.
 - Admin sessions use an HttpOnly, SameSite=Strict signed cookie; logging out clears it.
+- The **Developers / Integrations** tab has copy-paste invoice/verify/webhook snippets, webhook endpoint setup, a test delivery button, and a payment lookup widget.
 
 Never ship a secret key to a browser or mobile app. If the page is publicly reachable, put it
 behind TLS (and consider restricting `/settings` at your reverse proxy).
@@ -114,7 +141,10 @@ curl -s http://localhost:8787/v1/webhooks/endpoints \
 
 Events: `invoice.created`, `payment.detected`, `payment.confirmed`, `invoice.paid`,
 `invoice.overpaid`, `invoice.underpaid`, `invoice.expired`, `invoice.cancelled`,
-`sweep.submitted`, `sweep.completed`, `sweep.failed`, `sweep.reconciliation_required`.
+`payment.unmatched`, `sweep.submitted`, `sweep.completed`, `sweep.failed`, `sweep.reconciliation_required`.
+
+Payment payloads include `chain_id`, `chain`, and `chain_key` so consumers stay
+chain-aware if another network is registered later.
 
 Payloads are signed: header `x-arcpay-signature: t=<unix>,v1=<hex hmac_sha256>` over `${t}.${rawBody}`.
 Verify with the SDK:
@@ -142,10 +172,12 @@ Deliveries retry with exponential backoff (10 attempts). Inspect them at
 
 ```bash
 curl -s http://localhost:8787/v1/invoices/inv_... -H "Authorization: Bearer $SECRET_KEY"
+curl -s "http://localhost:8787/v1/verify?invoice_id=inv_..." -H "Authorization: Bearer $SECRET_KEY"
+curl -s "http://localhost:8787/v1/verify?tx_hash=0x..." -H "Authorization: Bearer $SECRET_KEY"
 ```
 
 `status` moves `open → paid | overpaid | underpaid | expired | cancelled`. `amount_paid` accumulates
-across partial payments; cross-chain payments are summed per invoice.
+across partial payments on the invoice.
 
 ## Integrate a web app
 
@@ -193,11 +225,17 @@ await WebBrowser.openBrowserAsync(checkout_url) // returns when the deep link fi
 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
-| GET | `/` | – | redirect to `/settings` |
+| GET | `/` | admin login | wallet home: balance, receive, send, activity |
+| GET | `/wallet` | admin login | same wallet home |
 | GET | `/health` | – | liveness |
-| GET | `/v1/config` | – | network, mode, chains, hub |
+| GET | `/v1/config` | – | network, mode, active chains, settlement hub |
 | GET | `/checkout` | – | hosted page (reads `#token=`) |
-| GET | `/settings` | admin login | hosted wallet settings |
+| GET | `/settings` | admin login | API key management |
+| GET | `/developers` | admin login | developers / integrations view |
+| GET | `/v1/admin/wallet` | admin | balance, receive address, activity, invoices |
+| POST | `/v1/admin/wallet/send` | admin | send USDC from the wallet |
+| GET | `/v1/admin/wallet/quote` | admin | estimate send fee |
+| GET/POST | `/v1/admin/invoices` | admin | list or create payment requests |
 | GET | `/v1/admin/session` | cookie | admin enabled/authenticated state |
 | POST | `/v1/admin/login` | password | set admin session cookie |
 | POST | `/v1/admin/logout` | cookie | clear admin session |
@@ -209,6 +247,11 @@ await WebBrowser.openBrowserAsync(checkout_url) // returns when the deep link fi
 | GET | `/v1/invoices/:id` | secret | fetch |
 | POST | `/v1/invoices/:id/cancel` | secret | cancel an open invoice |
 | GET | `/v1/invoices/:id/payments` | secret | payments for an invoice |
+| GET | `/v1/verify` | secret | verify by `invoice_id`, `tx_hash`, or `q` |
+| GET | `/v1/admin/verify` | admin | dashboard payment lookup |
+| GET/POST | `/v1/admin/webhooks/endpoints` | admin | list/create webhook endpoints |
+| GET | `/v1/admin/webhooks/deliveries` | admin | delivery log |
+| POST | `/v1/admin/webhooks/test` | admin | send a test event |
 | GET | `/v1/sessions/current` | session token (+ optional publishable) | checkout status |
 | POST | `/v1/dev/pay` | session token, test mode | simulate a payment |
 | POST | `/v1/webhooks/endpoints` | secret | add endpoint |
@@ -220,52 +263,66 @@ Errors are `{ "error": { "code", "message", "details?" } }` with a matching HTTP
 
 ## Going live (mainnet/testnet)
 
-Live settlement uses the deterministic forwarder + hub contracts. You must deploy them (once) at
-the **same address on every chain** so the per-invoice deposit address is identical everywhere.
+Live settlement uses the deterministic forwarder + hub contracts on the active chain.
 
 > Full step-by-step guide: [`docs/LIVE-TESTNET-RUNBOOK.md`](docs/LIVE-TESTNET-RUNBOOK.md)
 > (contract deployment, `.env`, preflight, real end-to-end test, reconciliation, troubleshooting).
 
 1. Deploy `DepositForwarderFactory` (which deploys its `DepositForwarder` implementation) and the
-   custody hub at deterministic addresses on each source chain and on Arc. Contract sources live in
-   the upstream `unistable` project (`DepositForwarder.sol`, `DepositForwarderFactory.sol`,
-   `UniStableHub.sol`).
+   custody hub on Arc. Contract sources live in the upstream `unistable` project
+   (`DepositForwarder.sol`, `DepositForwarderFactory.sol`, `UniStableHub.sol`).
 2. Set `FACTORY_ADDRESS`, `FORWARDER_IMPL_ADDRESS`, `HUB_ADDRESS` (or `HUB_ADDRESS_<chainId>`),
    `ARC_TREASURY_ADDRESS`, and a funded `OPERATOR_PRIVATE_KEY` with operator/payout role.
 3. Set `PAYMENTS_MODE=live`, `PAYMENTS_NETWORK=testnet|mainnet`, and run.
-4. Fund the operator with native gas on every source chain and a little USDC on Arc for
-   `receiveMessage`.
+4. Fund the operator with **USDC on Arc**. Native gas and the ERC-20 payment token share one
+   balance; there is no separate ETH-style gas asset.
 5. Run the read-only preflight before serving traffic: `bun run verify:live` (and
    `bun run verify:live <invoice_id>` to check a live invoice's deposit address on-chain).
 
-Live settlement per payment: `factory.sweep → hub.payout → approve → CCTP depositForBurn →
-attestation → MessageTransmitter.receiveMessage` on Arc. `sweeps` tracks each tx hash; a sweep left
-in `submitted` needs manual reconciliation.
+Live settlement per payment: `factory.sweep → hub.payout` to the treasury. `sweeps` tracks each
+tx hash; a sweep left in `submitted` needs manual reconciliation.
+
+## Adding another chain
+
+The gateway ships with only Arc enabled, but chain-specific facts live in the registry:
+
+1. Add a `ChainDefinition` to `CHAINS` in `server/chains.ts` with a stable `key`, USDC address
+   and decimals, explorer, default RPC, and `nativeGas` metadata (symbol, decimals, whether gas
+   is the payment token, `minFeePerGasWei`).
+2. Set `RPC_URL_<chainId>` (or `RPC_URL_<KEY>`). Optionally list the chain in `PAYMENTS_CHAINS`
+   by key or id. Keep the settlement chain (`arc`) in the active set.
+3. In live mode, deploy the factory/hub (or the contracts that chain needs) and set
+   `HUB_ADDRESS_<chainId>` if it differs from `HUB_ADDRESS`.
+4. If the new chain cannot pay the treasury with the default same-chain
+   `factory.sweep → hub.payout` path, add a settlement strategy in `server/dispatcher.ts`
+   keyed by `chain.key`. Do not put chain ids or gas floors in invoice, webhook, or schema code.
+
+Payments, sweeps, watcher cursors, and webhook payloads already store `chain_id`.
 
 ## Production checklist
 
 - Set `ADMIN_PASSWORD` (8+ characters) and generate keys from `/settings`; or set
   `SECRET_KEY` / `PUBLISHABLE_KEY`. Revoke keys you no longer use.
-- Use your own RPC providers (`RPC_URL_<chainId>`); public RPCs are rate-limited.
+- Use your own RPC provider (`RPC_URL`, `RPC_URL_ARC`, or `RPC_URL_<chainId>`); public RPCs are rate-limited.
 - Terminate TLS and put the service behind a reverse proxy; set `PUBLIC_BASE_URL` to the https URL.
-- Raise `CONFIRMATIONS` for mainnet finality; keep chain cursors backed up.
+- Raise `CONFIRMATIONS` for extra headroom; keep chain cursors backed up.
 - Do **not** expose the operator private key to any client. Prefer a dedicated hot wallet with a
-  bounded balance; audit the contracts before mainnet.
+  bounded USDC balance; audit the contracts before mainnet.
 - Webhooks: verify signatures and reject stale timestamps (the SDK does both).
 
 ## Layout
 
 ```
-server/  config, chains, addresses (CREATE2), db (Bun.SQL), invoices, payments,
-         watcher, dispatcher (sweep + CCTP), webhooks (outbox), api (Hono), index
-public/  checkout.html (hosted page), settings.html (API key management)
+server/  config, chains (registry), gas, addresses (CREATE2), db (Bun.SQL), wallet,
+         invoices, payments, watcher, dispatcher (sweep + payout), webhooks (outbox), api (Hono), index
+public/  wallet.html (balance / receive / send), checkout.html, settings.html
 sdk/     arcpay.js (server + browser client, webhook verifier)
 ```
 
 ## Tests
 
 ```bash
-bun run test        # unit tests
+bun run test        # unit + integration tests (needs Postgres at DATABASE_URL)
 bun run typecheck
 ```
 
