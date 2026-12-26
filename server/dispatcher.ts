@@ -1,36 +1,30 @@
 /**
- * Settlement worker: consolidates confirmed invoice payments to the Arc treasury.
+ * Settlement worker: consolidates confirmed invoice payments to the treasury.
  *
- * simulate: records simulated refs (never a fake tx hash) and marks the sweep done.
- * live:     forwarder → hub → operator EOA → CCTP burn → attestation → mint on Arc.
+ * simulate: records a simulated ref (never a fake tx hash) and marks the sweep done.
+ * live:     factory.sweep → hub.payout to the treasury on the payment's chain.
  *
- * The live path needs deployed contracts (FACTORY_ADDRESS, FORWARDER_IMPL_ADDRESS),
- * a hub per chain, ARC_TREASURY_ADDRESS and a funded OPERATOR_PRIVATE_KEY.
+ * Same-chain payout is the default strategy. A future chain whose treasury lives
+ * elsewhere would plug in a settlement strategy here; CCTP is not used.
+ *
+ * Live mode needs FACTORY_ADDRESS, FORWARDER_IMPL_ADDRESS, a hub per chain,
+ * ARC_TREASURY_ADDRESS and a funded OPERATOR_PRIVATE_KEY. On Arc, operator gas
+ * is USDC (native 18-decimal balance shared with the ERC-20 interface) and
+ * maxFeePerGas is floored by the chain registry.
  */
 
-import { erc20Abi, type Address, type Hex } from 'viem'
+import type { Hex } from 'viem'
 import { config } from './config'
 import { getChainById } from './chains'
 import { sql } from './db'
 import { emitEvent } from './webhooks'
 import { mustGetInvoice } from './invoices'
 import { toMicro } from './money'
-import {
-  addressToBytes32,
-  cctpContracts,
-  factoryAbi,
-  getPublicClient,
-  getWalletClient,
-  hubAbi,
-  messageTransmitterV2Abi,
-  operatorAddress,
-  tokenMessengerV2Abi,
-  waitForAttestation,
-} from './rpc'
+import { assertOperatorGas, factoryAbi, getPublicClient, getWalletClient, hubAbi } from './rpc'
 import type { SweepRow } from './types'
 
-const EMPTY_CALLER = `0x${'0'.repeat(64)}` as Hex
-const FINALITY_FINALIZED = 2000
+/** Conservative gas budget for sweep + payout before estimating each call. */
+const SWEEP_GAS_BUDGET = 800_000n
 
 async function setSweepStatus(id: string, status: string, txHashes: string[], error: string | null = null): Promise<void> {
   await sql`
@@ -53,6 +47,7 @@ async function completeSweep(sweep: SweepRow, txHashes: string[], simulated: boo
   await emitEvent('sweep.completed', sweep.id, {
     invoice_id: sweep.invoice_id,
     source_chain_id: sweep.source_chain_id,
+    chain_id: sweep.source_chain_id,
     amount: sweep.amount_micro.toString(),
     tx_hashes: txHashes,
     simulated,
@@ -62,8 +57,8 @@ async function completeSweep(sweep: SweepRow, txHashes: string[], simulated: boo
 async function failSweep(sweep: SweepRow, error: unknown, txHashes: string[]): Promise<void> {
   const message = error instanceof Error ? error.message : String(error)
   const current = await sql`select status from sweeps where id = ${sweep.id} limit 1`
-  if (current[0]?.status === 'submitted') {
-    await markSweepForReconciliation(sweep, txHashes[txHashes.length - 1] ?? '', error, txHashes)
+  if (current[0]?.status === 'submitted' || txHashes.length > 0) {
+    await markSweepForReconciliation(sweep, error, txHashes)
     return
   }
   await setSweepStatus(sweep.id, 'failed', txHashes, message)
@@ -71,6 +66,7 @@ async function failSweep(sweep: SweepRow, error: unknown, txHashes: string[]): P
   await emitEvent('sweep.failed', sweep.id, {
     invoice_id: sweep.invoice_id,
     source_chain_id: sweep.source_chain_id,
+    chain_id: sweep.source_chain_id,
     amount: sweep.amount_micro.toString(),
     error: message,
     tx_hashes: txHashes,
@@ -78,27 +74,32 @@ async function failSweep(sweep: SweepRow, error: unknown, txHashes: string[]): P
 }
 
 /**
- * Funds already left the source chain (burn submitted). The sweep must stay
- * `submitted` for reconciliation; never downgrade it to failed or touch payments.
+ * At least one settlement tx landed. Keep the sweep `submitted` so an operator
+ * can finish payout / recover funds; do not mark payments swept.
  */
-async function markSweepForReconciliation(sweep: SweepRow, burnHash: string, error: unknown, txHashes: string[]): Promise<void> {
+async function markSweepForReconciliation(sweep: SweepRow, error: unknown, txHashes: string[]): Promise<void> {
   const message = error instanceof Error ? error.message : String(error)
   await sql`
     update sweeps
-    set error = ${message}, tx_hashes = ${JSON.stringify(txHashes)}::jsonb, updated_at = now()
+    set status = 'submitted', error = ${message}, tx_hashes = ${JSON.stringify(txHashes)}::jsonb, updated_at = now()
     where id = ${sweep.id}
   `
   await emitEvent('sweep.reconciliation_required', sweep.id, {
     invoice_id: sweep.invoice_id,
     source_chain_id: sweep.source_chain_id,
+    chain_id: sweep.source_chain_id,
     amount: sweep.amount_micro.toString(),
     error: message,
-    burn_tx: burnHash,
     tx_hashes: txHashes,
   })
 }
 
-async function runLiveSweep(sweep: SweepRow, txHashes: string[]): Promise<void> {
+/**
+ * Same-chain settlement: pull USDC from the invoice forwarder into the hub,
+ * then pay the treasury. Used for Arc today and for any future chain whose
+ * treasury is on the same network as the deposit.
+ */
+async function settleSameChain(sweep: SweepRow, txHashes: string[]): Promise<void> {
   const chain = getChainById(sweep.source_chain_id)
   if (!chain) throw new Error(`Unknown chain ${sweep.source_chain_id}`)
   const invoice = await mustGetInvoice(sweep.invoice_id)
@@ -113,87 +114,65 @@ async function runLiveSweep(sweep: SweepRow, txHashes: string[]): Promise<void> 
   }
   if (config.addressMode !== 'factory') throw new Error('Deposit addresses are demo-mode; refusing live sweep')
 
+  const fees = await assertOperatorGas(chain, SWEEP_GAS_BUDGET)
   const wallet = getWalletClient(chain)
   const pub = getPublicClient(chain)
   const salt = invoice.salt as Hex
 
-  const sweepHash = await wallet.writeContract({ address: factory, abi: factoryAbi, functionName: 'sweep', args: [salt, chain.usdc] })
+  const sweepHash = await wallet.writeContract({
+    address: factory,
+    abi: factoryAbi,
+    functionName: 'sweep',
+    args: [salt, chain.usdc],
+    maxFeePerGas: fees.maxFeePerGas,
+    maxPriorityFeePerGas: fees.maxPriorityFeePerGas,
+  })
   await pub.waitForTransactionReceipt({ hash: sweepHash })
   txHashes.push(sweepHash)
-
-  if (chain.isHub) {
-    const payoutHash = await wallet.writeContract({
-      address: hubAddress,
-      abi: hubAbi,
-      functionName: 'payout',
-      args: [salt, chain.usdc, treasury, amount],
-    })
-    await pub.waitForTransactionReceipt({ hash: payoutHash })
-    txHashes.push(payoutHash)
-    await completeSweep(sweep, txHashes, false)
-    return
-  }
-
-  const operator = operatorAddress()
-  const payoutHash = await wallet.writeContract({
-    address: hubAddress,
-    abi: hubAbi,
-    functionName: 'payout',
-    args: [salt, chain.usdc, operator, amount],
-  })
-  await pub.waitForTransactionReceipt({ hash: payoutHash })
-  txHashes.push(payoutHash)
-
-  const { messenger, transmitter } = cctpContracts(config.network)
-  const approveHash = await wallet.writeContract({ address: chain.usdc, abi: erc20Abi, functionName: 'approve', args: [messenger, amount] })
-  await pub.waitForTransactionReceipt({ hash: approveHash })
-  txHashes.push(approveHash)
-
-  const burnHash = await wallet.writeContract({
-    address: messenger,
-    abi: tokenMessengerV2Abi,
-    functionName: 'depositForBurn',
-    args: [amount, config.hub.cctpDomain, addressToBytes32(treasury as Address), chain.usdc, EMPTY_CALLER, 0n, FINALITY_FINALIZED],
-  })
-  txHashes.push(burnHash)
 
   await setSweepStatus(sweep.id, 'submitted', txHashes)
   await emitEvent('sweep.submitted', sweep.id, {
     invoice_id: sweep.invoice_id,
     source_chain_id: sweep.source_chain_id,
+    chain_id: sweep.source_chain_id,
     amount: amount.toString(),
-    burn_tx: burnHash,
+    sweep_tx: sweepHash,
   })
-  await pub.waitForTransactionReceipt({ hash: burnHash })
 
-  try {
-    const attestation = await waitForAttestation(config.network, chain.cctpDomain, burnHash)
-    const arcWallet = getWalletClient(config.hub)
-    const mintHash = await arcWallet.writeContract({
-      address: transmitter,
-      abi: messageTransmitterV2Abi,
-      functionName: 'receiveMessage',
-      args: [attestation.message, attestation.attestation],
-    })
-    await getPublicClient(config.hub).waitForTransactionReceipt({ hash: mintHash })
-    txHashes.push(mintHash)
+  const payoutHash = await wallet.writeContract({
+    address: hubAddress,
+    abi: hubAbi,
+    functionName: 'payout',
+    args: [salt, chain.usdc, treasury, amount],
+    maxFeePerGas: fees.maxFeePerGas,
+    maxPriorityFeePerGas: fees.maxPriorityFeePerGas,
+  })
+  await pub.waitForTransactionReceipt({ hash: payoutHash })
+  txHashes.push(payoutHash)
+  await completeSweep(sweep, txHashes, false)
+}
 
-    await completeSweep(sweep, txHashes, false)
-  } catch (error) {
-    // The burn is already on-chain. Stay `submitted` and surface a
-    // reconciliation event rather than marking the sweep failed.
-    await markSweepForReconciliation(sweep, burnHash, error, txHashes)
+async function runLiveSweep(sweep: SweepRow, txHashes: string[]): Promise<void> {
+  const chain = getChainById(sweep.source_chain_id)
+  if (!chain) throw new Error(`Unknown chain ${sweep.source_chain_id}`)
+  if (!config.chains.some((active) => active.chainId === chain.chainId)) {
+    throw new Error(`Chain ${chain.name} is not active; refusing live sweep`)
   }
+
+  // Same-chain payout is the default. A future chain that cannot pay the
+  // treasury locally would branch here on chain.key with its own strategy.
+  await settleSameChain(sweep, txHashes)
 }
 
 async function runSweep(sweep: SweepRow): Promise<void> {
   if (config.mode === 'simulate' || config.addressMode === 'demo') {
-    const refs = [`sim:sweep:${sweep.id}`, `sim:bridge:${sweep.id}`]
+    const refs = [`sim:sweep:${sweep.id}`]
     await setSweepStatus(sweep.id, 'completed', refs)
     await markPaymentsSwept(sweep.invoice_id, sweep.source_chain_id, 'swept')
     await emitEvent('sweep.completed', sweep.id, {
       invoice_id: sweep.invoice_id,
       source_chain_id: sweep.source_chain_id,
+      chain_id: sweep.source_chain_id,
       amount: sweep.amount_micro.toString(),
       tx_hashes: refs,
       simulated: true,
@@ -211,10 +190,8 @@ async function runSweep(sweep: SweepRow): Promise<void> {
 
 /** Process queued (pending) sweeps. Submitted sweeps await manual reconciliation. */
 export async function processPendingSweeps(limit = 5): Promise<void> {
-  // Recover sweeps whose worker died mid-run.
   await sql`update sweeps set status = 'pending' where status = 'processing' and updated_at < now() - interval '15 minutes'`
 
-  // Atomically claim a batch so multiple instances never sweep the same row.
   const rows = await sql`
     with claimed as (
       select id from sweeps

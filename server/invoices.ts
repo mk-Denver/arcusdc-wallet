@@ -139,6 +139,7 @@ export async function createInvoice(input: CreateInvoiceInput): Promise<CreateIn
     invoice_id: id,
     amount: invoice.amount_micro.toString(),
     deposit_address: address,
+    chains: config.chains.map((chain) => ({ key: chain.key, chain_id: chain.chainId, name: chain.name })),
   })
 
   const token = await createSession(id, expiresAt)

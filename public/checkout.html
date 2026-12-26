@@ -46,11 +46,11 @@
       <div class="amount"><span id="amount">–</span> <small>USDC</small></div>
       <div id="status" class="status">open</div>
       <img id="qr" class="qr" alt="Deposit address QR code" />
-      <div class="label">Send USDC on any supported chain to</div>
+      <div class="label">Send USDC to</div>
       <div class="addr"><code id="address">–</code><button id="copy" type="button">Copy</button></div>
-      <div class="label">Accepted chains</div>
+      <div class="label">Accepted chain</div>
       <div id="chains" class="chains"></div>
-      <div class="hint" id="hint">The address is the same on every chain. Send the exact amount; your app is notified automatically once the payment confirms.</div>
+      <div class="hint" id="hint">Send the exact USDC amount on the chain shown. Your app is notified automatically once the payment confirms. On Arc, gas is paid in USDC.</div>
       <button id="simulate" class="primary hide" type="button">Simulate payment (test mode)</button>
     </section>
 
@@ -99,7 +99,7 @@
     chains.forEach(function (c) {
       var chip = document.createElement('span');
       chip.className = 'chip';
-      chip.textContent = c.name;
+      chip.textContent = c.name + (c.chainId ? ' · ' + c.chainId : '');
       el('chains').appendChild(chip);
     });
 

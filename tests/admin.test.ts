@@ -1,7 +1,17 @@
 import { describe, expect, test } from 'bun:test'
-import { revokeAdminSession, signAdminSession, verifyAdminSession, verifyAdminPassword } from '../server/admin'
+import { configuredAdminPassword, revokeAdminSession, signAdminSession, verifyAdminSession, verifyAdminPassword } from '../server/admin'
 
 describe('admin auth', () => {
+  test('reads ADMIN_PASSWORD from the live environment', () => {
+    const previous = process.env.ADMIN_PASSWORD
+    process.env.ADMIN_PASSWORD = 'configured-admin'
+    expect(configuredAdminPassword()).toBe('configured-admin')
+    process.env.ADMIN_PASSWORD = 'short'
+    expect(configuredAdminPassword()).toBeUndefined()
+    if (previous === undefined) delete process.env.ADMIN_PASSWORD
+    else process.env.ADMIN_PASSWORD = previous
+  })
+
   test('verifies passwords', () => {
     expect(verifyAdminPassword('correct horse battery', 'correct horse battery')).toBe(true)
     expect(verifyAdminPassword('wrong', 'correct horse battery')).toBe(false)

@@ -5,6 +5,10 @@
  * Scanning only up to `head - CONFIRMATIONS` is what enforces finality. On first run
  * for a chain the cursor starts at the current head (historical deposits are not
  * replayed). Simulate mode does not scan chains; POST /v1/dev/pay drives payments.
+ *
+ * Logs are filtered by the chain's USDC ERC-20 address. On Arc that contract is the
+ * 6-decimal interface of the native USDC balance; matching the emitter avoids
+ * double-counting the 18-decimal system Transfer.
  */
 
 import type { Address } from 'viem'
@@ -34,7 +38,8 @@ async function setCursor(chainId: number, block: bigint): Promise<void> {
   `
 }
 
-async function pollChains(): Promise<void> {
+/** Poll every active chain. Exported for tests. */
+export async function pollChains(): Promise<void> {
   const open = await sql`select * from invoices where status = 'open' and expires_at > now()`
   const invoices = open as InvoiceRow[]
   if (invoices.length === 0) return
@@ -72,7 +77,7 @@ async function pollChains(): Promise<void> {
   }
 }
 
-async function tick(): Promise<void> {
+export async function tick(): Promise<void> {
   if (busy) return
   busy = true
   try {
@@ -94,3 +99,12 @@ export function startBackgroundLoops(): () => void {
   void tick()
   return () => clearInterval(timer)
 }
+
+/** Test helper: read the stored cursor for a chain, if any. */
+export async function readCursor(chainId: number): Promise<bigint | null> {
+  const rows = await sql`select last_block from chain_cursors where chain_id = ${chainId} limit 1`
+  const row = rows[0]
+  return row ? BigInt(String(row.last_block)) : null
+}
+
+export { getCursor, setCursor }

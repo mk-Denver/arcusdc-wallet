@@ -17,6 +17,15 @@ export interface RecordPaymentInput {
   fromAddress?: string | null
 }
 
+function chainLabel(chainId: number): { chain_id: number; chain: string; chain_key: string } {
+  const chain = getChainById(chainId)
+  return {
+    chain_id: chainId,
+    chain: chain?.name ?? String(chainId),
+    chain_key: chain?.key ?? String(chainId),
+  }
+}
+
 /** Insert a detected payment (deduped by chain + tx + log). Returns the new row or null. */
 export async function recordPayment(input: RecordPaymentInput): Promise<PaymentRow | null> {
   const rows = await sql`
@@ -34,8 +43,7 @@ export async function recordPayment(input: RecordPaymentInput): Promise<PaymentR
 
   await emitEvent('payment.detected', row.id, {
     invoice_id: input.invoiceId,
-    chain_id: input.chainId,
-    chain: getChainById(input.chainId)?.name ?? String(input.chainId),
+    ...chainLabel(input.chainId),
     amount: input.amountMicro.toString(),
     tx_hash: input.txHash,
   })
@@ -67,12 +75,20 @@ export async function confirmPayment(paymentId: string): Promise<ConfirmPaymentR
     on conflict (id) do nothing
   `
 
+  await sql`
+    update invoices
+    set source_chain_id = coalesce(source_chain_id, ${payment.chain_id}),
+        payer_address = coalesce(payer_address, ${payment.from_address}),
+        payment_tx_hash = coalesce(payment_tx_hash, ${payment.tx_hash}),
+        updated_at = now()
+    where id = ${payment.invoice_id}
+  `
+
   const invoice = await recomputeInvoice(payment.invoice_id)
 
   await emitEvent('payment.confirmed', payment.id, {
     invoice_id: payment.invoice_id,
-    chain_id: payment.chain_id,
-    chain: getChainById(payment.chain_id)?.name ?? String(payment.chain_id),
+    ...chainLabel(payment.chain_id),
     amount: payment.amount_micro.toString(),
     tx_hash: payment.tx_hash,
     invoice_status: invoice.status,
@@ -104,6 +120,54 @@ export async function simulatePayment(
 export async function listPaymentsForInvoice(invoiceId: string): Promise<PaymentRow[]> {
   const rows = await sql`select * from payments where invoice_id = ${invoiceId} order by detected_at desc`
   return rows as PaymentRow[]
+}
+
+export async function findPaymentsByTxHash(txHash: string): Promise<PaymentRow[]> {
+  const rows = await sql`select * from payments where lower(tx_hash) = ${txHash.toLowerCase()} order by detected_at desc`
+  return rows as PaymentRow[]
+}
+
+export interface PaymentVerification {
+  query: string
+  match: 'invoice' | 'tx_hash' | null
+  verified: boolean
+  invoice: InvoiceRow | null
+  payments: PaymentRow[]
+}
+
+/**
+ * Look up an invoice by id or a payment by tx hash and report whether the
+ * invoice is paid/overpaid. Used by the dashboard widget and GET /v1/verify.
+ */
+export async function verifyPaymentQuery(query: string): Promise<PaymentVerification> {
+  const q = query.trim()
+  if (!q) return { query: q, match: null, verified: false, invoice: null, payments: [] }
+
+  if (q.startsWith('inv_')) {
+    const rows = await sql`select * from invoices where id = ${q} limit 1`
+    const invoice = (rows[0] as InvoiceRow | undefined) ?? null
+    const payments = invoice ? await listPaymentsForInvoice(invoice.id) : []
+    return {
+      query: q,
+      match: invoice ? 'invoice' : null,
+      verified: invoice?.status === 'paid' || invoice?.status === 'overpaid',
+      invoice,
+      payments,
+    }
+  }
+
+  const payments = await findPaymentsByTxHash(q)
+  const first = payments[0]
+  if (!first) return { query: q, match: null, verified: false, invoice: null, payments: [] }
+  const invoiceRows = await sql`select * from invoices where id = ${first.invoice_id} limit 1`
+  const invoice = (invoiceRows[0] as InvoiceRow | undefined) ?? null
+  return {
+    query: q,
+    match: 'tx_hash',
+    verified: invoice?.status === 'paid' || invoice?.status === 'overpaid',
+    invoice,
+    payments,
+  }
 }
 
 export async function totalConfirmed(invoiceId: string): Promise<bigint> {

@@ -51,7 +51,7 @@ export async function assertSafeWebhookUrl(raw: string): Promise<void> {
     throw new WebhookUrlError('webhook url must be an absolute URL')
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new WebhookUrlError('webhook url must use http or https')
-  if (config.webhookAllowPrivate) return
+  if (config.webhookAllowPrivate || process.env.WEBHOOK_ALLOW_PRIVATE === 'true' || process.env.WEBHOOK_ALLOW_PRIVATE === '1') return
 
   const host = url.hostname
   if (isIP(host)) {
@@ -111,6 +111,18 @@ export async function createEndpoint(url: string, secret?: string) {
   const id = newId('wh')
   await sql`insert into webhook_endpoints (id, url, secret, enabled) values (${id}, ${url}, ${s}, true)`
   return { id, url, secret: s, enabled: true }
+}
+
+export async function listEndpoints() {
+  return sql`select id, url, enabled, created_at from webhook_endpoints order by created_at desc`
+}
+
+export async function listDeliveries(limit = 50) {
+  const capped = Math.min(Math.max(limit, 1), 200)
+  return sql`
+    select id, event_id, event_type, status, attempts, last_http_status, last_error, next_attempt_at, created_at, delivered_at
+    from webhook_deliveries order by created_at desc limit ${capped}
+  `
 }
 
 /**

@@ -1,4 +1,7 @@
 -- ArcPay gateway schema. Money columns are integer micro-USDC (bigint).
+-- chain_id / source_chain_id store the EVM chain id from the chain registry
+-- (Arc testnet 5042002, Arc mainnet 5042 today). Keep these columns when adding
+-- another chain; do not collapse them into Arc-only constants.
 
 create table if not exists api_keys (
   id text primary key,

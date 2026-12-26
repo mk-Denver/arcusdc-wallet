@@ -9,9 +9,20 @@ function iso(value: string | Date | null): string | null {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString()
 }
 
+function chainView(chainId: number | null): { chain_id: number | null; chain: string | null; chain_key: string | null } {
+  if (chainId === null) return { chain_id: null, chain: null, chain_key: null }
+  const chain = getChainById(chainId)
+  return {
+    chain_id: chainId,
+    chain: chain?.name ?? String(chainId),
+    chain_key: chain?.key ?? null,
+  }
+}
+
 export function serializeInvoice(row: InvoiceRow) {
   const amount = toMicro(row.amount_micro)
   const paid = toMicro(row.amount_paid_micro)
+  const source = chainView(row.source_chain_id)
   return {
     id: row.id,
     object: 'invoice',
@@ -29,6 +40,8 @@ export function serializeInvoice(row: InvoiceRow) {
     cancel_url: row.cancel_url,
     mobile_deep_link: row.mobile_deep_link,
     source_chain_id: row.source_chain_id,
+    source_chain: source.chain,
+    source_chain_key: source.chain_key,
     payer_address: row.payer_address,
     payment_tx_hash: row.payment_tx_hash,
     expires_at: iso(row.expires_at),
@@ -39,12 +52,14 @@ export function serializeInvoice(row: InvoiceRow) {
 }
 
 export function serializePayment(row: PaymentRow) {
+  const chain = chainView(row.chain_id)
   return {
     id: row.id,
     object: 'payment',
     invoice_id: row.invoice_id,
     chain_id: row.chain_id,
-    chain: getChainById(row.chain_id)?.name ?? String(row.chain_id),
+    chain: chain.chain,
+    chain_key: chain.chain_key,
     asset: row.asset,
     amount: formatUsdc(toMicro(row.amount_micro)),
     tx_hash: row.tx_hash,
@@ -59,12 +74,15 @@ export function serializePayment(row: PaymentRow) {
 }
 
 export function serializeSweep(row: SweepRow) {
+  const chain = chainView(row.source_chain_id)
   return {
     id: row.id,
     object: 'sweep',
     invoice_id: row.invoice_id,
     source_chain_id: row.source_chain_id,
-    chain: getChainById(row.source_chain_id)?.name ?? String(row.source_chain_id),
+    chain_id: row.source_chain_id,
+    chain: chain.chain,
+    chain_key: chain.chain_key,
     amount: formatUsdc(toMicro(row.amount_micro)),
     status: row.status,
     tx_hashes: asJson<string[]>(row.tx_hashes, []),
@@ -77,24 +95,45 @@ export function serializeSweep(row: SweepRow) {
 export interface ClientConfigView {
   network: string
   mode: string
-  hub: { chainId: number; name: string }
+  hub: { key: string; chainId: number; name: string }
   addressMode: string
   treasury: string | null
-  chains: Array<{ chainId: number; name: string; cctpDomain: number; explorer: string }>
+  chains: Array<{
+    key: string
+    chainId: number
+    name: string
+    explorer: string
+    usdc: string
+    usdcDecimals: number
+    nativeGas: {
+      symbol: string
+      decimals: number
+      sharedWithPaymentToken: boolean
+      minFeePerGasWei: string
+    }
+  }>
 }
 
 export function clientConfig(): ClientConfigView {
   return {
     network: config.network,
     mode: config.mode,
-    hub: { chainId: config.hub.chainId, name: config.hub.name },
+    hub: { key: config.hub.key, chainId: config.hub.chainId, name: config.hub.name },
     addressMode: config.addressMode,
     treasury: config.treasury ?? null,
     chains: config.chains.map((c) => ({
+      key: c.key,
       chainId: c.chainId,
       name: c.name,
-      cctpDomain: c.cctpDomain,
       explorer: c.explorer,
+      usdc: c.usdc,
+      usdcDecimals: c.usdcDecimals,
+      nativeGas: {
+        symbol: c.nativeGas.symbol,
+        decimals: c.nativeGas.decimals,
+        sharedWithPaymentToken: c.nativeGas.sharedWithPaymentToken,
+        minFeePerGasWei: c.nativeGas.minFeePerGasWei.toString(),
+      },
     })),
   }
 }

@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "Self-hosted USDC payment gateway on Arc: chain-agnostic invoices, CCTP settlement, signed webhooks.",
+  "description": "Self-hosted USDC payment gateway and hosted wallet on Arc: invoices, checkout, signed webhooks.",
   "scripts": {
     "start": "bun run server/index.ts",
     "dev": "bun --watch run server/index.ts",

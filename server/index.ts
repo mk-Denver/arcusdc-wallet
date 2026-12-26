@@ -16,7 +16,7 @@ const stopLoops = startBackgroundLoops()
 
 console.log(
   `[arcpay] listening on :${config.port} network=${config.network} mode=${config.mode} ` +
-    `addressMode=${config.addressMode} chains=${config.chains.map((c) => c.chainId).join(',')}`,
+    `addressMode=${config.addressMode} chains=${config.chains.map((c) => `${c.key}:${c.chainId}`).join(',')}`,
 )
 if (config.adminPassword) {
   console.log(`[arcpay] wallet settings: ${config.publicBaseUrl}/settings`)

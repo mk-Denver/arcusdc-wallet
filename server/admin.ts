@@ -69,22 +69,30 @@ export function revokeAdminSession(token: string | undefined, password = config.
   revokedSessions.set(token, expires)
 }
 
+/** Prefer the live env value so tests can enable admin after config load. */
+export function configuredAdminPassword(): string | undefined {
+  const value = process.env.ADMIN_PASSWORD || config.adminPassword
+  if (!value || value.length < 8) return undefined
+  return value
+}
+
 export function adminEnabled(): boolean {
-  return Boolean(config.adminPassword)
+  return Boolean(configuredAdminPassword())
 }
 
 export function isAdminRequest(c: Context): boolean {
-  if (!config.adminPassword) return false
-  return verifyAdminSession(getCookie(c, ADMIN_COOKIE), config.adminPassword)
+  const password = configuredAdminPassword()
+  if (!password) return false
+  return verifyAdminSession(getCookie(c, ADMIN_COOKIE), password)
 }
 
 export function requireAdmin(c: Context): void {
-  if (!config.adminPassword) throw new ApiError(503, 'ADMIN_DISABLED', 'Set ADMIN_PASSWORD to enable wallet settings')
+  if (!configuredAdminPassword()) throw new ApiError(503, 'ADMIN_DISABLED', 'Set ADMIN_PASSWORD to enable wallet settings')
   if (!isAdminRequest(c)) throw unauthorized('Admin login required')
 }
 
 export function setAdminCookie(c: Context): void {
-  const password = config.adminPassword
+  const password = configuredAdminPassword()
   if (!password) throw new ApiError(503, 'ADMIN_DISABLED', 'Set ADMIN_PASSWORD to enable wallet settings')
   const expires = Math.floor(Date.now() / 1000) + config.adminSessionSeconds
   setCookie(c, ADMIN_COOKIE, signAdminSession(expires, password), {
@@ -97,7 +105,7 @@ export function setAdminCookie(c: Context): void {
 }
 
 export function clearAdminSession(c: Context): void {
-  revokeAdminSession(getCookie(c, ADMIN_COOKIE))
+  revokeAdminSession(getCookie(c, ADMIN_COOKIE), configuredAdminPassword())
   deleteCookie(c, ADMIN_COOKIE, { path: '/' })
 }
 
